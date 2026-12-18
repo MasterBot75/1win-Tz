@@ -1,0 +1,255 @@
+@import "tailwindcss";
+
+:root {
+  /* Exact 1win Deep Petrol-Navy & Royal Blue Palette */
+  --bg-canvas: #081922;
+  --bg-surface: #0e2431;
+  --bg-card: #102a39;
+  --bg-elevated: #163648;
+  --bg-hover: #1d445a;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --accent-blue: #0075ff;
+  --accent-blue-hover: #1a88ff;
+  --accent-primary: #0075ff;
+  --accent-hover: #1a88ff;
+  --accent-gold: #facc15;
+  --text-primary: #ffffff;
+  --text-secondary: #8ea8b8;
+  --state-win: #1ed760;
+  --state-live: #ff3b6b;
+  --state-warn: #ff6b35;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Slim dark petrol scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #081922;
+}
+::-webkit-scrollbar-thumb {
+  background: #1b3d50;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #27556e;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Real-time odds movement animations */
+@keyframes oddsFlashUp {
+  0% {
+    background-color: rgba(30, 215, 96, 0.32);
+    border-color: #1ed760;
+  }
+  100% {
+    background-color: #163648;
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+}
+
+@keyframes oddsFlashDown {
+  0% {
+    background-color: rgba(255, 59, 107, 0.32);
+    border-color: #ff3b6b;
+  }
+  100% {
+    background-color: #163648;
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+}
+
+.animate-odds-up {
+  animation: oddsFlashUp 1.4s ease-out;
+}
+
+.animate-odds-down {
+  animation: oddsFlashDown 1.4s ease-out;
+}
+
+@keyframes livePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.22);
+  }
+}
+
+.live-dot {
+  animation: livePulse 1.5s infinite ease-in-out;
+}
+
+@keyframes partnerFloatSlow {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-7px) rotate(-3deg);
+  }
+}
+
+@keyframes partnerFloatAlt {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(4deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(5deg);
+  }
+}
+
+@keyframes partnerFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.partner-float-1 {
+  animation: partnerFloatSlow 5.5s ease-in-out infinite;
+}
+
+.partner-float-2 {
+  animation: partnerFloatAlt 6.2s ease-in-out infinite;
+}
+
+.partner-fade-up {
+  animation: partnerFadeUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ============================================================================
+   1WIN TZ Partners Portal — Crisp Light Theme Overrides
+   ============================================================================ */
+[data-partner-theme="light"] {
+  background-color: #f4f6fa !important;
+  color: #0f172a !important;
+}
+
+[data-partner-theme="light"] .bg-\[\#0E1116\] {
+  background-color: #f4f6fa !important;
+}
+
+[data-partner-theme="light"] .bg-\[\#171B22\],
+[data-partner-theme="light"] .bg-\[\#12151B\],
+[data-partner-theme="light"] .bg-\[\#12151C\]\/95,
+[data-partner-theme="light"] .bg-\[\#161920\] {
+  background-color: #ffffff !important;
+}
+
+[data-partner-theme="light"] .bg-\[\#1D212A\],
+[data-partner-theme="light"] .bg-\[\#1B2029\],
+[data-partner-theme="light"] .bg-\[\#1E222B\],
+[data-partner-theme="light"] .bg-\[\#252A34\] {
+  background-color: #eef2f7 !important;
+}
+
+[data-partner-theme="light"] .bg-\[\#292F3B\],
+[data-partner-theme="light"] .bg-\[\#2C323F\] {
+  background-color: #e2e8f0 !important;
+}
+
+[data-partner-theme="light"] .bg-\[\#1B202B\]\/95 {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+[data-partner-theme="light"] .border-white\/\[0\.06\],
+[data-partner-theme="light"] .border-white\/\[0\.07\],
+[data-partner-theme="light"] .border-white\/\[0\.08\],
+[data-partner-theme="light"] .border-white\/10 {
+  border-color: rgba(15, 23, 42, 0.09) !important;
+}
+
+[data-partner-theme="light"] .divide-white\/\[0\.05\] > :not(:last-child),
+[data-partner-theme="light"] .divide-white\/\[0\.06\] > :not(:last-child),
+[data-partner-theme="light"] .divide-white\/\[0\.07\] > :not(:last-child) {
+  border-color: rgba(15, 23, 42, 0.07) !important;
+}
+
+[data-partner-theme="light"] .bg-white\/\[0\.08\] {
+  background-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+[data-partner-theme="light"] .bg-white\/\[0\.02\],
+[data-partner-theme="light"] .bg-white\/\[0\.01\] {
+  background-color: #f8fafc !important;
+}
+
+[data-partner-theme="light"] .hover\:bg-white\/\[0\.02\]:hover,
+[data-partner-theme="light"] .hover\:bg-white\/\[0\.04\]:hover,
+[data-partner-theme="light"] .hover\:bg-white\/\[0\.06\]:hover {
+  background-color: #f1f5f9 !important;
+}
+
+[data-partner-theme="light"] .text-white {
+  color: #0f172a !important;
+}
+
+[data-partner-theme="light"] .text-\[\#E2E8F0\],
+[data-partner-theme="light"] .text-\[\#CBD5E1\],
+[data-partner-theme="light"] .text-\[\#B6BFCE\] {
+  color: #334155 !important;
+}
+
+[data-partner-theme="light"] .text-\[\#9AA3B2\],
+[data-partner-theme="light"] .text-\[\#8E96A4\],
+[data-partner-theme="light"] .text-\[\#8A94A6\],
+[data-partner-theme="light"] .text-\[\#7D8593\] {
+  color: #64748b !important;
+}
+
+[data-partner-theme="light"] select option {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+/* Preserve crisp white text inside vivid blue/accent surfaces & creative image overlays */
+[data-partner-theme="light"] .partner-keep-white,
+[data-partner-theme="light"] .partner-keep-white *,
+[data-partner-theme="light"] .bg-\[\#0075FF\],
+[data-partner-theme="light"] .bg-\[\#0075FF\] *,
+[data-partner-theme="light"] .bg-\[\#0A64D8\],
+[data-partner-theme="light"] .bg-\[\#0A64D8\] *,
+[data-partner-theme="light"] .bg-\[\#2AABEE\],
+[data-partner-theme="light"] .bg-\[\#2AABEE\] *,
+[data-partner-theme="light"] .bg-\[\#525B6B\],
+[data-partner-theme="light"] .bg-\[\#525B6B\] *,
+[data-partner-theme="light"] .from-\[\#0075FF\],
+[data-partner-theme="light"] .from-\[\#0075FF\] .text-white {
+  color: #ffffff !important;
+}
+
+[data-partner-theme="light"] .from-\[\#0075FF\] .text-blue-100 {
+  color: rgba(255, 255, 255, 0.88) !important;
+}

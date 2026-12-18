@@ -1,0 +1,14 @@
+1whf.cc, www.1whf.cc {
+    encode gzip zstd
+
+    # Redirect www.1whf.cc -> https://1whf.cc
+    @www host www.1whf.cc
+    redir @www https://1whf.cc{uri} permanent
+
+    reverse_proxy app:3000 {
+        flush_interval -1
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+}

@@ -1,0 +1,48 @@
+databases:
+  - name: onewin-1whf-db
+    plan: basic-256mb
+    databaseName: onewin
+    user: onewin
+
+services:
+  - type: web
+    name: onewin-1whf-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NEXT_PUBLIC_APP_NAME
+        value: 1WIN
+      - key: NEXT_PUBLIC_APP_URL
+        value: https://1whf.cc
+      - key: PLATFORM_MODE
+        value: live
+      - key: REAL_MONEY_ENABLED
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: onewin-1whf-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: "true"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SESSION_TTL_HOURS
+        value: "168"
+      - key: SPORTS_DATA_PROVIDER
+        value: api-football
+      - key: API_FOOTBALL_BASE_URL
+        value: https://v3.football.api-sports.io
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: SNIPPE_BASE_URL
+        value: https://api.snippe.sh
+      - key: SNIPPE_API_KEY
+        sync: false
+      - key: SNIPPE_WEBHOOK_SECRET
+        sync: false
+      - key: SNIPPE_WEBHOOK_URL
+        value: https://1whf.cc/api/webhooks/snippe

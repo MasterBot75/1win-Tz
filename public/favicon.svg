@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <clipPath id="tz-flag-fav">
+      <rect x="36" y="42" width="22" height="15" rx="3"/>
+    </clipPath>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#081922"/>
+  <g transform="skewX(-12) translate(12, 8)">
+    <path d="M4 15L15 8H23V41H14V18L7 22L4 15Z" fill="#FFFFFF"/>
+    <text x="23" y="40" fill="#0075FF" font-family="Inter, system-ui, sans-serif" font-weight="900" font-size="26">w</text>
+  </g>
+  <g clip-path="url(#tz-flag-fav)">
+    <rect x="36" y="42" width="22" height="15" fill="#1EB53A"/>
+    <polygon points="36,57 58,42 58,57" fill="#00A3DD"/>
+    <line x1="34" y1="58" x2="60" y2="41" stroke="#FCD116" stroke-width="5.6"/>
+    <line x1="34" y1="58" x2="60" y2="41" stroke="#000000" stroke-width="3.6"/>
+  </g>
+</svg>
