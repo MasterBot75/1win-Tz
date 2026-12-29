@@ -1,16 +1,35 @@
 import { NextResponse } from "next/server";
-import { eq, or } from "drizzle-orm";
+import { eq, ilike, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ensureDatabaseReady } from "@/db";
-import { auditLogs, users } from "@/db/schema";
+import { auditLogs, userProfiles, users } from "@/db/schema";
 import { verifyPassword } from "@/lib/auth/crypto";
 import { checkRateLimit, getClientIp, verifySameOrigin } from "@/lib/auth/rate-limit";
 import { createSessionForUser, getUserWithAuthDetails } from "@/lib/auth/session";
 
 const loginSchema = z.object({
-  identifier: z.string().trim().min(2, "Enter your email or username"),
+  identifier: z.string().trim().min(2, "Enter your email, phone number, or username"),
   password: z.string().min(1, "Enter your password"),
 });
+
+function buildPhoneCandidates(raw: string): string[] {
+  const cleaned = raw.trim().replace(/[\s\-()]/g, "");
+  const digits = cleaned.replace(/[^0-9]/g, "");
+  if (digits.length < 9) return [];
+
+  const set = new Set<string>([cleaned, digits, `+${digits}`]);
+  // Handle local 0XXXXXXXXX -> +255 / +254 / +256 variants
+  if (digits.startsWith("0") && digits.length === 10) {
+    const rest = digits.slice(1);
+    for (const dial of ["255", "254", "256"]) {
+      set.add(`${dial}${rest}`);
+      set.add(`+${dial}${rest}`);
+    }
+  } else if (/^(255|254|256)\d{9}$/.test(digits)) {
+    set.add(`0${digits.slice(3)}`);
+  }
+  return Array.from(set);
+}
 
 export async function POST(req: Request) {
   if (!verifySameOrigin(req)) {
@@ -18,7 +37,7 @@ export async function POST(req: Request) {
   }
 
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`login:${ip}`, 15, 15 * 60 * 1000);
+  const rl = checkRateLimit(`login:${ip}`, 20, 15 * 60 * 1000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many login attempts. Please wait before trying again." },
@@ -36,17 +55,49 @@ export async function POST(req: Request) {
       );
     }
 
-    const identifier = parsed.data.identifier;
+    const identifier = parsed.data.identifier.trim();
     const db = await ensureDatabaseReady();
 
-    const [userRow] = await db
+    // 1. Lookup by case-insensitive email or username
+    let [userRow] = await db
       .select()
       .from(users)
-      .where(or(eq(users.email, identifier.toLowerCase()), eq(users.username, identifier)))
+      .where(or(eq(users.email, identifier.toLowerCase()), ilike(users.username, identifier)))
       .limit(1);
 
+    // 2. Fallback lookup by phone number in user_profiles (TZ/KE/UG formats)
+    if (!userRow) {
+      const phoneCandidates = buildPhoneCandidates(identifier);
+      if (phoneCandidates.length > 0) {
+        const last9 = identifier.replace(/[^0-9]/g, "").slice(-9);
+        const profileMatches = await db
+          .select({ userId: userProfiles.userId, phone: userProfiles.phone })
+          .from(userProfiles)
+          .where(sql`regexp_replace(COALESCE(${userProfiles.phone}, ''), '[^0-9]', '', 'g') LIKE ${`%${last9}`}`)
+          .limit(5);
+
+        const exactMatch = profileMatches.find((p) => {
+          if (!p.phone) return false;
+          const pDigits = p.phone.replace(/[^0-9]/g, "");
+          return phoneCandidates.some((c) => c.replace(/[^0-9]/g, "") === pDigits);
+        });
+
+        if (exactMatch) {
+          const [foundByPhone] = await db
+            .select()
+            .from(users)
+            .where(eq(users.id, exactMatch.userId))
+            .limit(1);
+          userRow = foundByPhone;
+        }
+      }
+    }
+
     if (!userRow || !verifyPassword(parsed.data.password, userRow.passwordHash)) {
-      return NextResponse.json({ error: "Invalid email/username or password." }, { status: 401 });
+      return NextResponse.json(
+        { error: "Invalid email, phone number, or password." },
+        { status: 401 }
+      );
     }
 
     if (userRow.status === "suspended") {

@@ -47,8 +47,9 @@ const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(80).optional(),
   country: z.enum(ALLOWED_COUNTRIES).default("TZ"),
   currency: z.enum(["TZS", "KES", "UGX"]).optional(),
-  phone: z.string().trim().max(24).optional(),
+  phone: z.string().trim().max(16, "Phone number is too long").optional(),
   promoCode: z.string().trim().max(40).optional(),
+  refSlug: z.string().trim().max(60).optional(),
   confirmAge18: z.literal(true, {
     errorMap: () => ({
       message: "You must confirm that you agree with the 1WIN TZ User Agreement (18+).",
@@ -80,12 +81,12 @@ export async function POST(req: Request) {
       );
     }
 
-    const { email, password, fullName, country, promoCode } = parsed.data;
+    const { email, password, fullName, country, promoCode, refSlug: bodyRefSlug } = parsed.data;
     const displayCurrency = parsed.data.currency || COUNTRY_CURRENCIES[country];
 
     // Validate phone belongs strictly to Tanzania (+255), Kenya (+254), or Uganda (+256)
     let normalizedPhone: string | null = null;
-    if (parsed.data.phone && parsed.data.phone.replace(/[^0-9]/g, "").length >= 9) {
+    if (parsed.data.phone && parsed.data.phone.replace(/[^0-9]/g, "").length > 0) {
       const checkedPhone = normalizeEastAfricaMsisdn(parsed.data.phone, country);
       if (!checkedPhone.valid) {
         return NextResponse.json(
@@ -218,7 +219,10 @@ export async function POST(req: Request) {
     try {
       const cookieHeader = req.headers.get("cookie") || "";
       const refCookieMatch = cookieHeader.match(/(?:^|;\s*)1wintz_ref=([^;]+)/);
-      const refSlug = refCookieMatch ? decodeURIComponent(refCookieMatch[1]) : null;
+      const refSlug =
+        (refCookieMatch ? decodeURIComponent(refCookieMatch[1]) : null) ||
+        bodyRefSlug ||
+        null;
       if (promoCode || refSlug) {
         await attributeReferralOnRegistration({
           referredUserId: createdUserId,

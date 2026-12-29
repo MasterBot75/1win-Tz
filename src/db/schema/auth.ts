@@ -2,6 +2,7 @@ import {
   bigint,
   boolean,
   index,
+  numeric,
   pgTable,
   primaryKey,
   text,
@@ -24,6 +25,13 @@ export const users = pgTable(
     passwordResetExpiresAt: timestamp("password_reset_expires_at", { withTimezone: true }),
     kycStatus: text("kyc_status").notNull().default("not_started"), // not_started | pending | verified | rejected
     ageVerified: boolean("age_verified").notNull().default(false),
+    isPartnerDemo: boolean("is_partner_demo").notNull().default(false),
+    demoPartnerAffiliateId: bigint("demo_partner_affiliate_id", { mode: "number" }),
+    demoCreatedByUserId: bigint("demo_created_by_user_id", { mode: "number" }),
+    demoLabel: text("demo_label"),
+    demoRechargedTotal: numeric("demo_recharged_total", { precision: 18, scale: 2 })
+      .notNull()
+      .default("0"),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

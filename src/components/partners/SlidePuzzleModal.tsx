@@ -5,19 +5,22 @@ import { ArrowRight, Check, RefreshCw, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const PUZZLE_IMAGES = [
+  "/banners/banner-car.jpg",
+  "/banners/banner-people.jpg",
   "/partners/gallery-2.jpg",
   "/partners/gallery-6.jpg",
   "/partners/blog-1.jpg",
-  "/partners/gallery-5.jpg",
-  "/partners/gallery-1.jpg",
 ];
 
 const CANVAS_W = 280;
 const CANVAS_H = 166;
 const PIECE_SIZE = 48;
-const MAX_SLIDE = CANVAS_W - PIECE_SIZE - 16;
+const PIECE_START_X = 8;
+const MAX_SLIDE = CANVAS_W - PIECE_SIZE - 16; // 216px
+const THUMB_W = 60;
+const THUMB_MAX = CANVAS_W - THUMB_W; // 220px
 
-// Crisp SVG jigsaw piece silhouette path (48x48 viewBox)
+// Crisp SVG jigsaw piece silhouette path (48x48 coordinates)
 const JIGSAW_PATH =
   "M 6 6 H 19 C 19 2 29 2 29 6 H 42 V 19 C 46 19 46 29 42 29 V 42 H 29 C 29 38 19 38 19 42 H 6 V 29 C 10 29 10 19 6 19 Z";
 
@@ -34,9 +37,11 @@ function createChallenge(prevImgIdx?: number) {
   }
   const targetX = Math.floor(110 + Math.random() * (MAX_SLIDE - 115));
   const targetY = Math.floor(24 + Math.random() * (CANVAS_H - PIECE_SIZE - 46));
-  // Subtle decoy cutout position (just like multi-shadow puzzle visual)
   const decoyX = Math.max(76, Math.min(MAX_SLIDE, targetX > 165 ? targetX - 68 : targetX + 62));
-  const decoyY = targetY > 65 ? Math.max(18, targetY - 46) : Math.min(CANVAS_H - PIECE_SIZE - 16, targetY + 46);
+  const decoyY =
+    targetY > 65
+      ? Math.max(18, targetY - 46)
+      : Math.min(CANVAS_H - PIECE_SIZE - 16, targetY + 46);
   return { imgIdx, targetX, targetY, decoyX, decoyY };
 }
 
@@ -47,12 +52,21 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
   const [status, setStatus] = useState<"idle" | "success" | "fail">("idle");
 
   const dragStartRef = useRef<{ clientX: number; startOffset: number } | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
+  const offsetRef = useRef(0);
+
+  const updateOffset = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(MAX_SLIDE, next));
+    offsetRef.current = clamped;
+    setOffsetX(clamped);
+    return clamped;
+  }, []);
 
   const resetChallenge = useCallback(() => {
     setChallenge((prev) => createChallenge(prev.imgIdx));
+    offsetRef.current = 0;
     setOffsetX(0);
     setDragging(false);
+    dragStartRef.current = null;
     setStatus("idle");
   }, []);
 
@@ -66,11 +80,11 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
     (finalOffset: number) => {
       setDragging(false);
       dragStartRef.current = null;
-      const pieceCurrentX = 8 + finalOffset;
+      const pieceCurrentX = PIECE_START_X + finalOffset;
       const diff = Math.abs(pieceCurrentX - challenge.targetX);
 
-      if (diff <= 9) {
-        setOffsetX(challenge.targetX - 8);
+      if (diff <= 11) {
+        updateOffset(challenge.targetX - PIECE_START_X);
         setStatus("success");
         window.setTimeout(() => {
           onVerified();
@@ -82,46 +96,78 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
         }, 550);
       }
     },
-    [challenge.targetX, onVerified, resetChallenge]
+    [challenge.targetX, onVerified, resetChallenge, updateOffset]
   );
 
   useEffect(() => {
     if (!dragging) return;
 
-    function handleMove(e: PointerEvent) {
-      if (!dragStartRef.current) return;
-      const delta = e.clientX - dragStartRef.current.clientX;
-      const clamped = Math.max(0, Math.min(MAX_SLIDE, dragStartRef.current.startOffset + delta));
-      setOffsetX(clamped);
+    function computeOffset(clientX: number) {
+      if (!dragStartRef.current) return offsetRef.current;
+      const deltaPx = clientX - dragStartRef.current.clientX;
+      const scaledDelta = (deltaPx / THUMB_MAX) * MAX_SLIDE;
+      return Math.max(0, Math.min(MAX_SLIDE, dragStartRef.current.startOffset + scaledDelta));
     }
 
-    function handleUp(e: PointerEvent) {
+    function handlePointerMove(e: PointerEvent) {
       if (!dragStartRef.current) return;
-      const delta = e.clientX - dragStartRef.current.clientX;
-      const clamped = Math.max(0, Math.min(MAX_SLIDE, dragStartRef.current.startOffset + delta));
-      finishDrag(clamped);
+      updateOffset(computeOffset(e.clientX));
     }
 
-    window.addEventListener("pointermove", handleMove);
-    window.addEventListener("pointerup", handleUp);
-    window.addEventListener("pointercancel", handleUp);
+    function handlePointerUp(e: PointerEvent) {
+      if (!dragStartRef.current) return;
+      const finalOffset = updateOffset(computeOffset(e.clientX));
+      finishDrag(finalOffset);
+    }
+
+    function handleTouchMove(e: TouchEvent) {
+      if (!dragStartRef.current || e.touches.length === 0) return;
+      e.preventDefault();
+      updateOffset(computeOffset(e.touches[0].clientX));
+    }
+
+    function handleTouchEnd(e: TouchEvent) {
+      if (!dragStartRef.current) return;
+      const touch = e.changedTouches[0];
+      const finalOffset = touch
+        ? updateOffset(computeOffset(touch.clientX))
+        : offsetRef.current;
+      finishDrag(finalOffset);
+    }
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    window.addEventListener("touchmove", handleTouchMove, { passive: false });
+    window.addEventListener("touchend", handleTouchEnd);
+    window.addEventListener("touchcancel", handleTouchEnd);
+
     return () => {
-      window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("pointercancel", handleUp);
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("touchmove", handleTouchMove);
+      window.removeEventListener("touchend", handleTouchEnd);
+      window.removeEventListener("touchcancel", handleTouchEnd);
     };
-  }, [dragging, finishDrag]);
+  }, [dragging, finishDrag, updateOffset]);
 
   if (!open) return null;
 
   const imgUrl = PUZZLE_IMAGES[challenge.imgIdx];
-  const progressPct = Math.round((offsetX / MAX_SLIDE) * 100);
-  const pieceLeft = 8 + offsetX;
-  const thumbLeft = (offsetX / MAX_SLIDE) * (CANVAS_W - 60);
+  const progressRatio = offsetX / MAX_SLIDE;
+  const thumbX = progressRatio * THUMB_MAX;
+  const trackFillPx = Math.min(CANVAS_W, thumbX + THUMB_W * 0.6);
+
+  const beginDrag = (clientX: number) => {
+    if (status !== "idle") return;
+    dragStartRef.current = { clientX, startOffset: offsetRef.current };
+    setDragging(true);
+  };
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -131,7 +177,7 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Blue Accent Bar (Exact Screenshot Detail!) */}
+        {/* Top Accent Bar */}
         <div
           className={cn(
             "h-[3.5px] w-full transition-colors",
@@ -173,7 +219,12 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
               className="pointer-events-none absolute opacity-45"
               style={{ left: challenge.decoyX, top: challenge.decoyY }}
             >
-              <path d={JIGSAW_PATH} fill="rgba(10,14,23,0.72)" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+              <path
+                d={JIGSAW_PATH}
+                fill="rgba(10,14,23,0.72)"
+                stroke="rgba(255,255,255,0.22)"
+                strokeWidth="1"
+              />
             </svg>
 
             {/* Real Target Cutout Hole */}
@@ -181,63 +232,83 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
               viewBox="0 0 48 48"
               width={PIECE_SIZE}
               height={PIECE_SIZE}
-              className="pointer-events-none absolute drop-shadow-[inset_0_2px_6px_rgba(0,0,0,0.9)]"
+              className="pointer-events-none absolute"
               style={{ left: challenge.targetX, top: challenge.targetY }}
             >
               <path
                 d={JIGSAW_PATH}
-                fill="rgba(10,14,23,0.76)"
-                stroke="rgba(255,255,255,0.45)"
+                fill="rgba(10,14,23,0.78)"
+                stroke="rgba(255,255,255,0.5)"
                 strokeWidth="1.2"
               />
             </svg>
 
-            {/* Draggable Matching Jigsaw Piece */}
+            {/* Movable Matching Jigsaw Piece (GPU translate3d + CSS path clip — zero iOS WebKit SVG+filter freeze!) */}
             <div
-              className="pointer-events-none absolute"
+              className="pointer-events-none absolute top-0 left-0 z-10"
               style={{
-                left: pieceLeft,
-                top: challenge.targetY,
                 width: PIECE_SIZE,
                 height: PIECE_SIZE,
-                filter:
-                  status === "success"
-                    ? "drop-shadow(0 0 8px rgba(22,199,107,0.95))"
-                    : "drop-shadow(0 4px 10px rgba(0,0,0,0.75))",
+                transform: `translate3d(${PIECE_START_X + offsetX}px, ${challenge.targetY}px, 0)`,
+                WebkitTransform: `translate3d(${PIECE_START_X + offsetX}px, ${challenge.targetY}px, 0)`,
+                willChange: "transform",
               }}
             >
-              <svg viewBox="0 0 48 48" width={PIECE_SIZE} height={PIECE_SIZE}>
-                <defs>
-                  <clipPath id="puzzle-piece-clip">
-                    <path d={JIGSAW_PATH} />
-                  </clipPath>
-                </defs>
-                <image
-                  href={imgUrl}
-                  x={-challenge.targetX}
-                  y={-challenge.targetY}
-                  width={CANVAS_W}
-                  height={CANVAS_H}
-                  preserveAspectRatio="xMidYMid slice"
-                  clipPath="url(#puzzle-piece-clip)"
+              {/* Clipped Image Crop matching exact target cutout */}
+              <div
+                className="relative h-full w-full overflow-hidden"
+                style={{
+                  clipPath: `path('${JIGSAW_PATH}')`,
+                  WebkitClipPath: `path('${JIGSAW_PATH}')`,
+                }}
+              >
+                <img
+                  src={imgUrl}
+                  alt=""
+                  draggable={false}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute max-w-none object-cover"
+                  style={{
+                    width: CANVAS_W,
+                    height: CANVAS_H,
+                    left: -challenge.targetX,
+                    top: -challenge.targetY,
+                  }}
+                />
+              </div>
+
+              {/* Crisp Jigsaw Outline (dark halo + bright border without CSS filter) */}
+              <svg
+                viewBox="0 0 48 48"
+                width={PIECE_SIZE}
+                height={PIECE_SIZE}
+                className="pointer-events-none absolute inset-0"
+              >
+                <path
+                  d={JIGSAW_PATH}
+                  fill="none"
+                  stroke="rgba(0,0,0,0.55)"
+                  strokeWidth="3.4"
+                  strokeLinejoin="round"
                 />
                 <path
                   d={JIGSAW_PATH}
                   fill="none"
-                  stroke={status === "success" ? "#16C76B" : "rgba(255,255,255,0.92)"}
+                  stroke={status === "success" ? "#16C76B" : "rgba(255,255,255,0.95)"}
                   strokeWidth="1.8"
+                  strokeLinejoin="round"
                 />
               </svg>
             </div>
           </div>
 
-          {/* Slider Track + Pill Arrow Handle (Exact Screenshot Style!) */}
-          <div className="relative mx-auto mt-4 flex h-[38px] items-center select-none" style={{ width: CANVAS_W }}>
+          {/* Slider Track + Pill Arrow Handle */}
+          <div
+            className="relative mx-auto mt-4 flex h-[38px] touch-none items-center select-none"
+            style={{ width: CANVAS_W }}
+          >
             {/* Track Bar */}
-            <div
-              ref={trackRef}
-              className="relative h-[13px] w-full overflow-hidden rounded-full bg-[#3E414C]"
-            >
+            <div className="relative h-[13px] w-full overflow-hidden rounded-full bg-[#3E414C]">
               <div
                 className={cn(
                   "h-full rounded-full transition-colors",
@@ -247,30 +318,38 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
                     ? "bg-[#F43F5E]/60"
                     : "bg-[#5B7BFF]/45"
                 )}
-                style={{ width: `${Math.min(100, progressPct + 12)}%` }}
+                style={{ width: `${trackFillPx}px` }}
               />
             </div>
 
-            {/* Draggable Blue Pill Handle */}
+            {/* Draggable Pill Handle (GPU translate3d locked to same offsetX state) */}
             <button
               type="button"
               aria-label="Drag to complete puzzle"
               disabled={status === "success"}
               onPointerDown={(e) => {
-                if (status !== "idle") return;
-                e.currentTarget.setPointerCapture?.(e.pointerId);
-                setDragging(true);
-                dragStartRef.current = { clientX: e.clientX, startOffset: offsetX };
+                if (e.pointerType === "touch") return; // handled by onTouchStart for rock-solid iOS WebKit support
+                e.preventDefault();
+                beginDrag(e.clientX);
+              }}
+              onTouchStart={(e) => {
+                if (e.touches.length === 0) return;
+                e.preventDefault();
+                beginDrag(e.touches[0].clientX);
               }}
               className={cn(
-                "absolute top-1/2 flex h-[36px] w-[60px] -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-full text-white shadow-[0_6px_18px_rgba(91,123,255,0.5)] transition-colors active:cursor-grabbing",
+                "absolute top-1/2 left-0 flex h-[36px] w-[60px] cursor-grab touch-none items-center justify-center rounded-full text-white transition-colors active:cursor-grabbing",
                 status === "success"
                   ? "bg-[#16C76B]"
                   : status === "fail"
                   ? "bg-[#F43F5E]"
                   : "bg-[#5B7BFF] hover:bg-[#6E8BFF]"
               )}
-              style={{ left: thumbLeft }}
+              style={{
+                transform: `translate3d(${thumbX}px, -50%, 0)`,
+                WebkitTransform: `translate3d(${thumbX}px, -50%, 0)`,
+                willChange: "transform",
+              }}
             >
               {status === "success" ? (
                 <Check className="h-4.5 w-4.5 stroke-[2.6]" />
@@ -280,7 +359,7 @@ export function SlidePuzzleModal({ open, onClose, onVerified }: SlidePuzzleModal
             </button>
           </div>
 
-          {/* Bottom Icon Toolbar: Close (x) & Refresh (↻) (Exact Screenshot Detail!) */}
+          {/* Bottom Icon Toolbar: Close (x) & Refresh (↻) */}
           <div className="mt-3.5 flex items-center gap-3.5 text-[#8E94A5]">
             <button
               type="button"

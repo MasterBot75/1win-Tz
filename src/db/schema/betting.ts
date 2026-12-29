@@ -197,8 +197,13 @@ export const withdrawals = pgTable(
     idempotencyKey: text("idempotency_key").notNull(),
     providerReference: text("provider_reference"),
     externalReference: text("external_reference"),
-    status: text("status").notNull().default("pending"), // pending | processing | completed | failed | reversed
+    status: text("status").notNull().default("pending"), // awaiting_approval | pending | processing | completed | rejected | failed | reversed
     failureReason: text("failure_reason"),
+    approvedByUserId: bigint("approved_by_user_id", { mode: "number" }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    rejectedByUserId: bigint("rejected_by_user_id", { mode: "number" }),
+    rejectedAt: timestamp("rejected_at", { withTimezone: true }),
+    managerNotes: text("manager_notes"),
     metadata: jsonb("metadata"),
     rawWebhook: jsonb("raw_webhook"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

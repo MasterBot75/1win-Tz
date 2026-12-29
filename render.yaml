@@ -46,3 +46,11 @@ services:
         sync: false
       - key: SNIPPE_WEBHOOK_URL
         value: https://1whf.cc/api/webhooks/snippe
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: "1win <noreply@1whf.cc>"
+      - key: SPORTS_GAME_ODDS_API_KEY
+        sync: false
+      - key: SPORTS_GAME_ODDS_LEAGUES
+        value: UEFA_CHAMPIONS_LEAGUE,MLS

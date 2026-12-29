@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { BetSlipItem } from "@/types/sportsbook";
 import { roundMoney, roundOdds } from "@/lib/utils";
 import { useAuth } from "./AuthContext";
@@ -13,6 +13,30 @@ interface PlaceBetResult {
   error?: string;
   oddsChanged?: boolean;
   updatedSelections?: Array<{ selectionId: number; currentOdds: number; status: string }>;
+}
+
+export interface DeletedSlipSnapshot {
+  items: BetSlipItem[];
+  mode: BetSlipMode;
+  id: number;
+}
+
+export interface FlyDotPayload {
+  id: number;
+  x: number;
+  y: number;
+}
+
+export interface PlacedBetReceipt {
+  betIds: number[];
+  betCodes: string[];
+  mode: BetSlipMode;
+  totalOdds: number;
+  stake: number;
+  totalStake: number;
+  potentialReturn: number;
+  items: BetSlipItem[];
+  placedAt: string;
 }
 
 interface BetSlipContextValue {
@@ -28,10 +52,20 @@ interface BetSlipContextValue {
   placing: boolean;
   error: string | null;
   successMessage: string | null;
+  placedReceipt: PlacedBetReceipt | null;
+  dismissPlacedReceipt: () => void;
   clearFeedback: () => void;
-  toggleSelection: (item: Omit<BetSlipItem, "initialOdds">) => void;
+  toggleSelection: (
+    item: Omit<BetSlipItem, "initialOdds">,
+    tapOrigin?: { x: number; y: number }
+  ) => void;
   removeSelection: (selectionId: number) => void;
   clearSlip: () => void;
+  deletedSnapshot: DeletedSlipSnapshot | null;
+  undoCountdown: number;
+  undoDelete: () => void;
+  dismissUndo: () => void;
+  flyDot: FlyDotPayload | null;
   isSelected: (selectionId: number) => boolean;
   updateLiveSelectionOdds: (selectionId: number, newOdds: number, status?: BetSlipItem["status"]) => void;
   confirmOddsChanges: () => void;
@@ -42,6 +76,7 @@ interface BetSlipContextValue {
   potentialReturn: number;
   totalStake: number;
   placeDemoBet: () => Promise<PlaceBetResult>;
+  loadSelectionsFromCode: (code: string) => Promise<{ ok: boolean; error?: string; count?: number }>;
 }
 
 const BetSlipContext = createContext<BetSlipContextValue | undefined>(undefined);
@@ -52,13 +87,22 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
   const { refreshUser } = useAuth();
   const [items, setItems] = useState<BetSlipItem[]>([]);
   const [mode, setMode] = useState<BetSlipMode>("accumulator");
-  const [stake, setStake] = useState<number>(5000);
+  const [stake, setStake] = useState<number>(0);
   const [acceptOddsChanges, setAcceptOddsChanges] = useState<boolean>(true);
   const [mobileOpen, setMobileOpen] = useState<boolean>(false);
   const [placing, setPlacing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const placingRef = React.useRef(false);
+  const [placedReceipt, setPlacedReceipt] = useState<PlacedBetReceipt | null>(null);
+  const [deletedSnapshot, setDeletedSnapshot] = useState<DeletedSlipSnapshot | null>(null);
+  const [undoCountdown, setUndoCountdown] = useState<number>(0);
+  const [flyDot, setFlyDot] = useState<FlyDotPayload | null>(null);
+  const placingRef = useRef(false);
+  const itemsRef = useRef<BetSlipItem[]>(items);
+  const modeRef = useRef<BetSlipMode>(mode);
+
+  itemsRef.current = items;
+  modeRef.current = mode;
 
   useEffect(() => {
     try {
@@ -66,7 +110,7 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed.items)) setItems(parsed.items);
-        if (typeof parsed.stake === "number" && parsed.stake > 0) setStake(parsed.stake);
+        if (typeof parsed.stake === "number" && parsed.stake >= 0) setStake(parsed.stake);
       }
     } catch {
       // Ignore corrupted localStorage
@@ -81,41 +125,108 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
     }
   }, [items, stake]);
 
-  const clearFeedback = useCallback(() => {
-    setError(null);
+  // 4-second countdown for "The event has been deleted" Undo banner
+  useEffect(() => {
+    if (!deletedSnapshot) {
+      setUndoCountdown(0);
+      return;
+    }
+    setUndoCountdown(4);
+    const interval = setInterval(() => {
+      setUndoCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          setDeletedSnapshot(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [deletedSnapshot]);
+
+  const dismissPlacedReceipt = useCallback(() => {
+    setPlacedReceipt(null);
     setSuccessMessage(null);
   }, []);
 
-  const toggleSelection = useCallback((incoming: Omit<BetSlipItem, "initialOdds">) => {
+  const clearFeedback = useCallback(() => {
     setError(null);
     setSuccessMessage(null);
-    setItems((prev) => {
+    setPlacedReceipt(null);
+  }, []);
+
+  const dismissUndo = useCallback(() => {
+    setDeletedSnapshot(null);
+    setUndoCountdown(0);
+  }, []);
+
+  const undoDelete = useCallback(() => {
+    if (!deletedSnapshot) return;
+    setItems(deletedSnapshot.items);
+    setMode(deletedSnapshot.mode);
+    setDeletedSnapshot(null);
+    setUndoCountdown(0);
+  }, [deletedSnapshot]);
+
+  const toggleSelection = useCallback(
+    (incoming: Omit<BetSlipItem, "initialOdds">, tapOrigin?: { x: number; y: number }) => {
+      setError(null);
+      setSuccessMessage(null);
+      setPlacedReceipt(null);
+      setDeletedSnapshot(null);
+      const prev = itemsRef.current;
       const exists = prev.find((i) => i.selectionId === incoming.selectionId);
       if (exists) {
-        return prev.filter((i) => i.selectionId !== incoming.selectionId);
+        const next = prev.filter((i) => i.selectionId !== incoming.selectionId);
+        setItems(next);
+        if (next.length <= 1) setMode("single");
+        return;
       }
-      // Replace another selection from the exact same market on the same match
+
+      if (tapOrigin) {
+        const id = Date.now();
+        setFlyDot({ id, x: tapOrigin.x, y: tapOrigin.y });
+        setTimeout(() => {
+          setFlyDot((cur) => (cur?.id === id ? null : cur));
+        }, 460);
+      }
+
       const withoutSameMarket = prev.filter((i) => i.marketId !== incoming.marketId);
       const next = [...withoutSameMarket, { ...incoming, initialOdds: incoming.odds }];
+      setItems(next);
       if (next.length === 1) {
         setMode("single");
       } else if (next.length >= 2) {
         setMode("accumulator");
       }
-      return next;
-    });
-  }, []);
+    },
+    []
+  );
 
   const removeSelection = useCallback((selectionId: number) => {
     setError(null);
-    setItems((prev) => {
-      const next = prev.filter((i) => i.selectionId !== selectionId);
-      if (next.length <= 1) setMode("single");
-      return next;
+    const prev = itemsRef.current;
+    if (prev.length === 0) return;
+    setDeletedSnapshot({
+      items: prev,
+      mode: modeRef.current,
+      id: Date.now(),
     });
+    const next = prev.filter((i) => i.selectionId !== selectionId);
+    setItems(next);
+    if (next.length === 1) setMode("single");
   }, []);
 
   const clearSlip = useCallback(() => {
+    const prev = itemsRef.current;
+    if (prev.length > 0) {
+      setDeletedSnapshot({
+        items: prev,
+        mode: modeRef.current,
+        id: Date.now(),
+      });
+    }
     setItems([]);
     setError(null);
     setSuccessMessage(null);
@@ -199,18 +310,23 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: "Empty bet slip" };
     }
 
+    if (!Number.isFinite(stake) || stake <= 0) {
+      setError("Enter a bet amount first.");
+      return { ok: false, error: "Enter a bet amount" };
+    }
+
     if (hasSuspendedSelection) {
-      setError("Remove suspended selections before placing a demo bet.");
+      setError("Remove suspended selections before placing a bet.");
       return { ok: false, error: "Suspended selection" };
     }
 
     if (hasSameMatchConflict) {
-      setError("Accumulator cannot combine multiple markets from the same match. Switch to Single.");
+      setError("Multiple cannot combine markets from the same match. Switch to Single.");
       return { ok: false, error: "Same match conflict" };
     }
 
     if (hasOddsChanged && !acceptOddsChanges) {
-      setError("Odds have changed. Confirm the updated odds or enable 'Accept odds changes'.");
+      setError("Odds have changed. Confirm the updated odds or enable auto-accept.");
       return { ok: false, error: "Odds changed", oddsChanged: true };
     }
 
@@ -224,6 +340,7 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
 
       const res = await fetch("/api/bets", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           betType: effectiveMode,
@@ -245,7 +362,7 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
             updateLiveSelectionOdds(upd.selectionId, upd.currentOdds, upd.status);
           }
         }
-        const msg = data.error || "Failed to place demo bet";
+        const msg = data.error || "Failed to place bet";
         setError(msg);
         return {
           ok: false,
@@ -255,14 +372,27 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      const placedSnapshot: PlacedBetReceipt = {
+        betIds: Array.isArray(data.betIds) ? data.betIds : [],
+        betCodes: Array.isArray(data.betCodes) ? data.betCodes : [],
+        mode: effectiveMode,
+        totalOdds,
+        stake,
+        totalStake,
+        potentialReturn,
+        items: [...items],
+        placedAt: new Date().toISOString(),
+      };
       setItems([]);
+      setDeletedSnapshot(null);
+      setPlacedReceipt(placedSnapshot);
       setSuccessMessage(
-        data.message || `Demo bet placed! Reference #${(data.betIds || []).join(", #")}`
+        data.message || `Bet placed! Ticket #${(data.betIds || []).join(", #")}`
       );
       await refreshUser();
       return { ok: true, betIds: data.betIds };
     } catch {
-      setError("Network error while placing demo bet.");
+      setError("Network error while placing bet.");
       return { ok: false, error: "Network error" };
     } finally {
       placingRef.current = false;
@@ -276,9 +406,54 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
     acceptOddsChanges,
     effectiveMode,
     stake,
+    totalOdds,
+    totalStake,
+    potentialReturn,
     refreshUser,
     updateLiveSelectionOdds,
   ]);
+
+  const loadSelectionsFromCode = useCallback(
+    async (rawCode: string): Promise<{ ok: boolean; error?: string; count?: number }> => {
+      const code = rawCode.trim();
+      if (!code) return { ok: false, error: "Enter a bet code." };
+      try {
+        const res = await fetch(`/api/bets/share?code=${encodeURIComponent(code)}`, {
+          cache: "no-store",
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok || !Array.isArray(data.items) || data.items.length === 0) {
+          return {
+            ok: false,
+            error: data?.error || "Bet code not found or expired.",
+          };
+        }
+        setError(null);
+        setSuccessMessage(null);
+        setPlacedReceipt(null);
+        setDeletedSnapshot(null);
+        setItems(data.items);
+        setMode(data.items.length > 1 ? (data.mode === "single" ? "single" : "accumulator") : "single");
+        return { ok: true, count: data.items.length };
+      } catch {
+        return { ok: false, error: "Unable to load bet code right now." };
+      }
+    },
+    []
+  );
+
+  // Auto-load shared ?betcode=... links directly into the Betslip
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedCode = params.get("betcode")?.trim();
+    if (!sharedCode) return;
+    void loadSelectionsFromCode(sharedCode).then((res) => {
+      if (res.ok && window.innerWidth < 1280) {
+        setMobileOpen(true);
+      }
+    });
+  }, [loadSelectionsFromCode]);
 
   return (
     <BetSlipContext.Provider
@@ -295,10 +470,17 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
         placing,
         error,
         successMessage,
+        placedReceipt,
+        dismissPlacedReceipt,
         clearFeedback,
         toggleSelection,
         removeSelection,
         clearSlip,
+        deletedSnapshot,
+        undoCountdown,
+        undoDelete,
+        dismissUndo,
+        flyDot,
         isSelected,
         updateLiveSelectionOdds,
         confirmOddsChanges,
@@ -309,6 +491,7 @@ export function BetSlipProvider({ children }: { children: React.ReactNode }) {
         potentialReturn,
         totalStake,
         placeDemoBet,
+        loadSelectionsFromCode,
       }}
     >
       {children}

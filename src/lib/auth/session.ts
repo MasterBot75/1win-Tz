@@ -2,6 +2,7 @@ import { cookies, headers } from "next/headers";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { ensureDatabaseReady } from "@/db";
 import {
+  affiliates,
   permissions,
   rolePermissions,
   roles,
@@ -23,6 +24,13 @@ const ADMIN_ROLE_SET = new Set([
   "support_agent",
   "sports_analyst",
   "casino_manager",
+]);
+
+const MANAGER_ROLE_SET = new Set([
+  "super_admin",
+  "administrator",
+  "manager",
+  "finance_manager",
 ]);
 
 export async function createSessionForUser(
@@ -93,21 +101,25 @@ export async function getUserWithAuthDetails(userId: number): Promise<AuthUserDT
     .where(eq(userProfiles.userId, userId))
     .limit(1);
 
-  const isDemoAccount = isDemoEmail(userRow.email);
+  const isPartnerDemo = Boolean(userRow.isPartnerDemo);
+  const isDemoAccount = isDemoEmail(userRow.email) || isPartnerDemo;
   const expectedWalletType: "demo" | "real" = isDemoAccount ? "demo" : "real";
   const profileCountry = profileRow?.countryCode ?? "TZ";
   const profileCurrency =
     profileRow?.currency ||
     (profileCountry === "KE" ? "KES" : profileCountry === "UG" ? "UGX" : "TZS");
 
-  let [walletRow] = await db
+  const existingWallets = await db
     .select()
     .from(wallets)
-    .where(and(eq(wallets.userId, userId), eq(wallets.walletType, expectedWalletType)))
-    .limit(1);
+    .where(and(eq(wallets.userId, userId), eq(wallets.walletType, expectedWalletType)));
+
+  let walletRow =
+    existingWallets.find((w) => w.currency.toUpperCase() === profileCurrency.toUpperCase()) ??
+    null;
 
   if (!walletRow) {
-    // Auto-provision the user's real (0.00) or demo wallet matching their registered country currency
+    // Auto-provision the user's real (0.00) or demo wallet matching their active currency
     const [created] = await db
       .insert(wallets)
       .values({
@@ -118,7 +130,17 @@ export async function getUserWithAuthDetails(userId: number): Promise<AuthUserDT
       })
       .returning();
     walletRow = created;
+    existingWallets.push(created);
   }
+
+  const eastAfricaCurrencies: Array<"TZS" | "KES" | "UGX"> = ["TZS", "KES", "UGX"];
+  const walletBalances = eastAfricaCurrencies.map((curr) => {
+    const found = existingWallets.find((w) => w.currency.toUpperCase() === curr);
+    return {
+      currency: curr,
+      balance: found ? parseFloat(found.balance) : 0,
+    };
+  });
 
   const roleRows = await db
     .select({ roleId: roles.id, code: roles.code })
@@ -138,9 +160,21 @@ export async function getUserWithAuthDetails(userId: number): Promise<AuthUserDT
     for (const p of pRows) permSet.add(p.code);
   }
 
+  let displayUsername = userRow.username;
+  if (isPartnerDemo && userRow.demoPartnerAffiliateId) {
+    const [affRow] = await db
+      .select({ companyName: affiliates.companyName })
+      .from(affiliates)
+      .where(eq(affiliates.id, userRow.demoPartnerAffiliateId))
+      .limit(1);
+    if (affRow?.companyName?.trim()) {
+      displayUsername = affRow.companyName.trim();
+    }
+  }
+
   return {
     id: userRow.id,
-    username: userRow.username,
+    username: displayUsername,
     email: userRow.email,
     status: userRow.status,
     emailVerified: Boolean(userRow.emailVerifiedAt),
@@ -161,7 +195,9 @@ export async function getUserWithAuthDetails(userId: number): Promise<AuthUserDT
       balance: walletRow ? parseFloat(walletRow.balance) : 0,
       walletType: expectedWalletType,
     },
+    wallets: walletBalances,
     isDemoAccount,
+    isPartnerDemo,
   };
 }
 
@@ -197,6 +233,11 @@ export async function getCurrentUser(): Promise<AuthUserDTO | null> {
 export function hasAdminRole(user: AuthUserDTO | null): boolean {
   if (!user) return false;
   return user.roles.some((r) => ADMIN_ROLE_SET.has(r));
+}
+
+export function hasManagerRole(user: AuthUserDTO | null): boolean {
+  if (!user) return false;
+  return user.roles.some((r) => MANAGER_ROLE_SET.has(r));
 }
 
 export function hasPermission(user: AuthUserDTO | null, permissionCode: string): boolean {

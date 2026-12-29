@@ -1,11 +1,13 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { ensureDatabaseReady, resetTestDbState } from "@/db";
-import { bets, markets, matches, selections, settlements, users, wallets, walletTransactions } from "@/db/schema";
+import { bets, markets, matches, selections, settlements, userProfiles, users, wallets, walletTransactions } from "@/db/schema";
 import {
   BetValidationError,
   calculateAccumulatorReturn,
   evaluateSelectionOutcome,
+  executeBetCashOut,
+  getUserBetsHistory,
   placeDemoBets,
   settleMatchAndBets,
 } from "@/lib/betting/engine";
@@ -346,5 +348,178 @@ describe("1WIN TZ Core Betting, Wallet, Settlement & Security Engine (PostgreSQL
       .where(eq(walletTransactions.userId, playerUserId));
     const ledgerSum = allTxs.reduce((acc, t) => acc + parseFloat(t.amount), 0);
     expect(ledgerSum).toBeCloseTo(parseFloat(wRow.balance), 2);
+  });
+
+  it("calculates live Cash Out offers, executes atomic Cash Out, and prevents double payout on match settlement", async () => {
+    const db = await ensureDatabaseReady();
+    const openMatch = (await db.select().from(matches)).find((m) => m.status === "scheduled")!;
+    const mk1x2 = (await db.select().from(markets).where(eq(markets.matchId, openMatch.id))).find(
+      (m) => m.marketKey === "1x2"
+    )!;
+    const sels = await db.select().from(selections).where(eq(selections.marketId, mk1x2.id));
+    const homeSel = sels.find((s) => s.outcomeKey === "home") || sels[0];
+    const origOdds = parseFloat(homeSel.odds);
+
+    // Place a 10,000 stake bet
+    const placed = await placeDemoBets({
+      userId: playerUserId,
+      betType: "single",
+      stake: 10000,
+      acceptOddsChanges: true,
+      idempotencyKey: "cashout_test_bet_01",
+      selections: [{ selectionId: homeSel.id, expectedOdds: origOdds }],
+    });
+    const betId = placed.betIds[0];
+    const balAfterBet = placed.balanceAfter;
+
+    // 1. Pre-match quote (odds unchanged -> 95% of stake = 9,500)
+    const openList1 = await getUserBetsHistory(playerUserId, "open");
+    const betRec1 = openList1.find((b) => b.id === betId)!;
+    expect(betRec1.cashOut?.available).toBe(true);
+    expect(betRec1.cashOut?.amount).toBeCloseTo(9500, 1);
+
+    // 2. Live odds shorten significantly (team leading -> profitable cash out!)
+    const shorterOdds = Math.max(1.1, +(origOdds * 0.6).toFixed(2));
+    await db
+      .update(selections)
+      .set({ odds: shorterOdds.toFixed(4) })
+      .where(eq(selections.id, homeSel.id));
+
+    const openList2 = await getUserBetsHistory(playerUserId, "open");
+    const betRec2 = openList2.find((b) => b.id === betId)!;
+    expect(betRec2.cashOut?.available).toBe(true);
+    expect(betRec2.cashOut!.amount).toBeGreaterThan(10000);
+
+    // 3. Suspended market blocks Cash Out
+    await db.update(markets).set({ status: "suspended" }).where(eq(markets.id, mk1x2.id));
+    await expect(executeBetCashOut({ userId: playerUserId, betId })).rejects.toThrow(
+      BetValidationError
+    );
+    await db.update(markets).set({ status: "open" }).where(eq(markets.id, mk1x2.id));
+
+    // 4. Execute atomic Cash Out -> credits wallet & marks bet cashed_out
+    const co = await executeBetCashOut({
+      userId: playerUserId,
+      betId,
+      expectedAmount: betRec2.cashOut!.amount,
+    });
+    expect(co.cashOutAmount).toBeCloseTo(betRec2.cashOut!.amount, 2);
+    expect(co.newBalance).toBeCloseTo(balAfterBet + co.cashOutAmount, 2);
+
+    // 5. Re-executing Cash Out MUST be rejected (idempotent)
+    await expect(executeBetCashOut({ userId: playerUserId, betId })).rejects.toThrow(
+      BetValidationError
+    );
+
+    // 6. Settling the match later MUST NOT double-pay the cashed-out bet
+    const settleAfter = await settleMatchAndBets({
+      matchId: openMatch.id,
+      finalStatus: "finished",
+      homeScore: 3,
+      awayScore: 0,
+      resultSource: "vitest-cashout-check",
+    });
+    expect(settleAfter.details.some((d) => d.betId === betId)).toBe(false);
+
+    const [betAfter] = await db.select().from(bets).where(eq(bets.id, betId));
+    expect(betAfter.status).toBe("cashed_out");
+    expect(parseFloat(betAfter.payout)).toBeCloseTo(co.cashOutAmount, 2);
+  });
+
+  it("debits the user's selected currency wallet when multiple currency wallets exist (e.g., KES 0 + TZS 1,055)", async () => {
+    const db = await ensureDatabaseReady();
+
+    // Create a real-account user whose first wallet row is KES 0.00, and second wallet row is TZS 1,055.00
+    const [realUser] = await db
+      .insert(users)
+      .values({
+        publicId: "test-multicurrency-001",
+        username: "multicurrency_bettor",
+        email: "multicurrency@example.com",
+        passwordHash: hashPassword("TestPass123!"),
+        status: "active",
+      })
+      .returning();
+
+    await db.insert(userProfiles).values({
+      userId: realUser.id,
+      countryCode: "KE",
+      currency: "TZS",
+      locale: "en",
+      timezone: "Africa/Dar_es_Salaam",
+    });
+
+    // Insert empty KES wallet FIRST (so naive LIMIT 1 without currency/walletId would pick KES 0!)
+    const [kesWallet] = await db
+      .insert(wallets)
+      .values({
+        userId: realUser.id,
+        walletType: "real",
+        currency: "KES",
+        balance: "0.00",
+      })
+      .returning();
+
+    // Insert funded TZS wallet SECOND
+    const [tzsWallet] = await db
+      .insert(wallets)
+      .values({
+        userId: realUser.id,
+        walletType: "real",
+        currency: "TZS",
+        balance: "1055.00",
+      })
+      .returning();
+
+    const openMatch = (await db.select().from(matches)).find((m) => m.status === "scheduled")!;
+    const mk1x2 = (await db.select().from(markets).where(eq(markets.matchId, openMatch.id))).find(
+      (m) => m.marketKey === "1x2"
+    )!;
+    const [sel] = await db.select().from(selections).where(eq(selections.marketId, mk1x2.id));
+
+    // Place a 500 TZS bet using the selected TZS wallet
+    const placed = await placeDemoBets({
+      userId: realUser.id,
+      walletId: tzsWallet.id,
+      currency: "TZS",
+      betType: "single",
+      stake: 500,
+      acceptOddsChanges: true,
+      idempotencyKey: "multi_wallet_tzs_bet_01",
+      selections: [{ selectionId: sel.id, expectedOdds: parseFloat(sel.odds) }],
+    });
+
+    expect(placed.balanceAfter).toBeCloseTo(555, 2);
+
+    const [tzsAfter] = await db.select().from(wallets).where(eq(wallets.id, tzsWallet.id));
+    const [kesAfter] = await db.select().from(wallets).where(eq(wallets.id, kesWallet.id));
+    expect(parseFloat(tzsAfter.balance)).toBeCloseTo(555, 2);
+    expect(parseFloat(kesAfter.balance)).toBeCloseTo(0, 2);
+
+    const [betRow] = await db.select().from(bets).where(eq(bets.id, placed.betIds[0]));
+    expect(betRow.walletId).toBe(tzsWallet.id);
+    expect(betRow.currency).toBe("TZS");
+
+    // Even if user switches active profile currency to KES before match settles, winnings must credit the original TZS wallet!
+    await db
+      .update(userProfiles)
+      .set({ currency: "KES" })
+      .where(eq(userProfiles.userId, realUser.id));
+
+    const homeWon = sel.outcomeKey === "home";
+    await settleMatchAndBets({
+      matchId: openMatch.id,
+      finalStatus: "finished",
+      homeScore: homeWon ? 2 : 0,
+      awayScore: homeWon ? 0 : 2,
+      resultSource: "vitest-multiwallet-check",
+    });
+
+    const [tzsFinal] = await db.select().from(wallets).where(eq(wallets.id, tzsWallet.id));
+    const [kesFinal] = await db.select().from(wallets).where(eq(wallets.id, kesWallet.id));
+    if (sel.outcomeKey === "home" || sel.outcomeKey === "away") {
+      expect(parseFloat(tzsFinal.balance)).toBeGreaterThan(555);
+    }
+    expect(parseFloat(kesFinal.balance)).toBeCloseTo(0, 2);
   });
 });

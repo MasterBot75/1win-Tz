@@ -1,10 +1,14 @@
 import crypto from "crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { ensureDatabaseReady, type AppDatabase } from "@/db";
-import { auditLogs, paymentIntents, users, wallets, walletTransactions, withdrawals } from "@/db/schema";
+import { auditLogs, managerNotifications, paymentIntents, users, wallets, walletTransactions, withdrawals } from "@/db/schema";
 import { RegulatoryPaymentLockError } from "./tanzania-stub";
 import { recordAffiliateDepositAndCpa } from "@/lib/affiliates/service";
 import { isDemoEmail } from "@/lib/auth/demo";
+import {
+  getWalletWageringStatusTx,
+  WageringRequirementError,
+} from "@/lib/wallet/wagering";
 import { roundMoney } from "@/lib/utils";
 
 /**
@@ -32,7 +36,7 @@ export type SnippeMobileNetwork =
 
 export const SNIPPE_MIN_DEPOSIT_TZS = 1_000;
 export const SNIPPE_MAX_DEPOSIT_TZS = 3_000_000;
-export const SNIPPE_MIN_WITHDRAW_TZS = 1_000;
+export const SNIPPE_MIN_WITHDRAW_TZS = 5_000;
 export const SNIPPE_MAX_WITHDRAW_TZS = 3_000_000;
 const WEBHOOK_TOLERANCE_SECONDS = 300; // 5-minute replay-attack window
 
@@ -364,22 +368,36 @@ export async function initiateSnippeMobileDeposit(
   if (!userRow || userRow.status !== "active") {
     throw new Error("Active user account is required.");
   }
+  if (userRow.isPartnerDemo) {
+    throw new Error("Deposits are disabled for partner demo accounts. Contact your manager to recharge.");
+  }
 
   const preferredWalletType = isDemoEmail(userRow.email) ? "demo" : "real";
+  const targetCurrency = country === "KE" ? "KES" : country === "UG" ? "UGX" : "TZS";
+
   let [walletRow] = await db
     .select()
     .from(wallets)
-    .where(and(eq(wallets.userId, req.userId), eq(wallets.walletType, preferredWalletType)))
+    .where(
+      and(
+        eq(wallets.userId, req.userId),
+        eq(wallets.walletType, preferredWalletType),
+        eq(wallets.currency, targetCurrency)
+      )
+    )
     .limit(1);
+
   if (!walletRow) {
-    [walletRow] = await db
-      .select()
-      .from(wallets)
-      .where(eq(wallets.userId, req.userId))
-      .limit(1);
-  }
-  if (!walletRow) {
-    throw new Error("User wallet not found.");
+    const [created] = await db
+      .insert(wallets)
+      .values({
+        userId: req.userId,
+        walletType: preferredWalletType,
+        currency: targetCurrency,
+        balance: preferredWalletType === "demo" ? "500000.00" : "0.00",
+      })
+      .returning();
+    walletRow = created;
   }
 
   // Snippe enforces Idempotency-Key max 30 characters
@@ -662,11 +680,16 @@ export async function verifyAndReconcileSnippeIntent(intentId: number, userId: n
   }
 
   if (intent.status === "completed") {
-    return { status: "completed", alreadyCredited: true, intentId: intent.id };
+    return { status: "completed", alreadyCredited: true, intentId: intent.id, failureReason: null };
   }
 
   if (!intent.providerReference) {
-    return { status: intent.status, alreadyCredited: false, intentId: intent.id };
+    return {
+      status: intent.status,
+      alreadyCredited: false,
+      intentId: intent.id,
+      failureReason: intent.failureReason || null,
+    };
   }
 
   const meta = (intent.metadata || {}) as Record<string, string | null>;
@@ -721,18 +744,24 @@ export async function verifyAndReconcileSnippeIntent(intentId: number, userId: n
         : remoteStatus === "voided" || remoteStatus === "cancelled"
         ? "payment.voided"
         : "payment.failed";
+    const failureReason = body.data?.failure_reason || intent.failureReason || null;
     await reconcileSnippeWebhookEvent({
       event: ev,
       data: {
         reference: intent.providerReference,
-        failure_reason: body.data?.failure_reason || remoteStatus,
+        failure_reason: failureReason || remoteStatus,
         metadata: { intent_id: String(intent.id) },
       },
     });
-    return { status: remoteStatus, creditedNow: false, intentId: intent.id };
+    return { status: remoteStatus, creditedNow: false, intentId: intent.id, failureReason };
   }
 
-  return { status: remoteStatus || intent.status, creditedNow: false, intentId: intent.id };
+  return {
+    status: remoteStatus || intent.status,
+    creditedNow: false,
+    intentId: intent.id,
+    failureReason: intent.failureReason || null,
+  };
 }
 
 export interface SnippeWebhookEvent {
@@ -1023,7 +1052,7 @@ async function refundFailedWithdrawalAtomic(
       .limit(1);
 
     if (!row) return { refunded: false, status: "not_found" };
-    if (row.status === "failed" || row.status === "reversed") {
+    if (row.status === "failed" || row.status === "reversed" || row.status === "rejected") {
       return { refunded: false, status: row.status };
     }
 
@@ -1119,18 +1148,28 @@ export async function initiateSnippeMobileWithdrawal(
   if (!userRow || userRow.status !== "active") {
     throw new Error("Active user account is required.");
   }
+  if (userRow.isPartnerDemo) {
+    throw new Error("Withdrawals are permanently disabled for partner demo accounts.");
+  }
   if (isDemoEmail(userRow.email)) {
     throw new Error("Withdrawals are only available on real accounts, not demo accounts.");
   }
 
+  const targetCurrency = country === "KE" ? "KES" : country === "UG" ? "UGX" : "TZS";
   const [walletRowInitial] = await db
     .select()
     .from(wallets)
-    .where(and(eq(wallets.userId, req.userId), eq(wallets.walletType, "real")))
+    .where(
+      and(
+        eq(wallets.userId, req.userId),
+        eq(wallets.walletType, "real"),
+        eq(wallets.currency, targetCurrency)
+      )
+    )
     .limit(1);
 
   if (!walletRowInitial) {
-    throw new Error("Real account wallet not found.");
+    throw new Error(`No ${targetCurrency} balance available to withdraw.`);
   }
 
   const walletCurrency = (walletRowInitial.currency || "TZS").toUpperCase();
@@ -1145,9 +1184,9 @@ export async function initiateSnippeMobileWithdrawal(
   ) {
     const minDisplay =
       walletCurrency === "KES"
-        ? "KSh 50"
+        ? "KSh 250"
         : walletCurrency === "UGX"
-        ? "UGX 1,500"
+        ? "UGX 7,100"
         : `TZS ${SNIPPE_MIN_WITHDRAW_TZS.toLocaleString()}`;
     const maxDisplay =
       walletCurrency === "KES"
@@ -1202,6 +1241,12 @@ export async function initiateSnippeMobileWithdrawal(
       );
     }
 
+    // Strict 100% deposit wagering requirement check inside locked wallet transaction
+    const wagering = await getWalletWageringStatusTx(dbTx, req.userId, wRow.id, walletCurrency);
+    if (!wagering.isUnlocked) {
+      throw new WageringRequirementError(wagering);
+    }
+
     const nextBal = roundMoney(currentBal - amountLocal);
     await dbTx
       .update(wallets)
@@ -1222,10 +1267,11 @@ export async function initiateSnippeMobileWithdrawal(
         currency: walletCurrency,
         amountTzs: amountTzs.toFixed(2),
         idempotencyKey,
-        status: "pending",
+        status: "awaiting_approval",
         metadata: {
           username: userRow.username,
           detectedNetwork: parsedPhone.network,
+          approvalRequired: true,
         },
       })
       .returning();
@@ -1252,7 +1298,7 @@ export async function initiateSnippeMobileWithdrawal(
 
     await dbTx.insert(auditLogs).values({
       userId: req.userId,
-      action: "payment.withdrawal_initiated",
+      action: "payment.withdrawal_awaiting_approval",
       entityType: "withdrawal",
       entityId: String(wdRow.id),
       details: {
@@ -1265,35 +1311,111 @@ export async function initiateSnippeMobileWithdrawal(
       },
     });
 
+    await dbTx.insert(managerNotifications).values({
+      notificationType: "withdrawal_pending_approval",
+      severity: "warning",
+      title: `Withdrawal awaiting approval: ${walletCurrency} ${amountLocal.toLocaleString()}`,
+      message: `${userRow.username} requested ${walletCurrency} ${amountLocal.toLocaleString()} to ${parsedPhone.msisdn} (${channel}).`,
+      entityType: "withdrawal",
+      entityId: String(wdRow.id),
+    });
+
     return wdRow;
+  });
+
+  // Strict Manager Approval Gate: hold funds safely in PostgreSQL and wait for manager approval
+  // before dispatching funds through Snippe POST /v1/payouts/send.
+  return {
+    withdrawalId: created.id,
+    idempotencyKey,
+    providerReference: null,
+    status: "awaiting_approval",
+    country,
+    amount: amountLocal,
+    currency: walletCurrency,
+    amountTzs,
+    phoneNumber: parsedPhone.msisdn,
+    recipientName,
+    network: channel,
+    message: "Withdrawal request submitted",
+  };
+}
+
+/**
+ * Manager-only atomic approval + Snippe Mobile Money disbursement.
+ * Locks the row (`FOR UPDATE`), transitions `awaiting_approval` -> `pending`, then dispatches once.
+ */
+export async function approveAndDispatchSnippeWithdrawal(params: {
+  withdrawalId: number;
+  managerUserId: number;
+  notes?: string;
+}): Promise<{
+  withdrawalId: number;
+  status: string;
+  providerReference: string | null;
+  message: string;
+}> {
+  const runtime = assertSnippeLiveAllowed();
+  const db = await ensureDatabaseReady();
+
+  // Step 1: Atomic single-winner lock (`awaiting_approval` -> `pending`)
+  const lockedRow = await db.transaction(async (tx) => {
+    const dbTx = tx as unknown as AppDatabase;
+    await dbTx.execute(sql`SELECT id FROM withdrawals WHERE id = ${params.withdrawalId} FOR UPDATE`);
+    const [row] = await dbTx
+      .select()
+      .from(withdrawals)
+      .where(eq(withdrawals.id, params.withdrawalId))
+      .limit(1);
+
+    if (!row) throw new Error("Withdrawal request not found.");
+    if (row.status !== "awaiting_approval") {
+      throw new Error(`Withdrawal #${row.id} cannot be approved (current status: ${row.status}).`);
+    }
+
+    const [updated] = await dbTx
+      .update(withdrawals)
+      .set({
+        status: "pending",
+        approvedByUserId: params.managerUserId,
+        approvedAt: new Date(),
+        managerNotes: params.notes?.trim() || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(withdrawals.id, row.id))
+      .returning();
+
+    return updated;
   });
 
   // Step 2: Dispatch disbursement to Snippe POST /v1/payouts/send
   const apiKey = process.env.SNIPPE_API_KEY!.trim();
   const webhookUrl = getConfiguredSnippeWebhookUrl() || undefined;
+  const amountTzs = roundMoney(parseFloat(lockedRow.amountTzs));
   const payoutPayload: Record<string, unknown> = {
     amount: Math.round(amountTzs),
     channel: "mobile",
-    recipient_phone: parsedPhone.msisdn,
-    recipient_name: recipientName,
-    narration: `1WIN Withdrawal #${created.id}`,
+    recipient_phone: lockedRow.phoneNumber,
+    recipient_name: lockedRow.recipientName,
+    narration: `1WIN Withdrawal #${lockedRow.id}`,
     metadata: {
-      withdrawal_id: String(created.id),
-      user_id: String(req.userId),
-      country,
-      idempotency_key: idempotencyKey,
+      withdrawal_id: String(lockedRow.id),
+      user_id: String(lockedRow.userId),
+      country: lockedRow.countryCode,
+      idempotency_key: lockedRow.idempotencyKey,
+      approved_by: String(params.managerUserId),
     },
   };
   if (webhookUrl) payoutPayload.webhook_url = webhookUrl;
 
   let res: Response;
   try {
-    res = await fetch(`${status.baseUrl.replace(/\/$/, "")}/v1/payouts/send`, {
+    res = await fetch(`${runtime.baseUrl.replace(/\/$/, "")}/v1/payouts/send`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": idempotencyKey,
+        "Idempotency-Key": lockedRow.idempotencyKey,
       },
       body: JSON.stringify(payoutPayload),
       cache: "no-store",
@@ -1301,8 +1423,8 @@ export async function initiateSnippeMobileWithdrawal(
   } catch (networkErr) {
     const reason =
       networkErr instanceof Error ? networkErr.message : "Network error reaching payout gateway.";
-    await refundFailedWithdrawalAtomic(db, created.id, reason, "failed");
-    throw new Error(`Withdrawal could not be processed and your balance was refunded: ${reason}`);
+    await refundFailedWithdrawalAtomic(db, lockedRow.id, reason, "failed");
+    throw new Error(`Snippe payout failed and player balance was refunded: ${reason}`);
   }
 
   const body = (await res.json().catch(() => ({}))) as {
@@ -1312,9 +1434,9 @@ export async function initiateSnippeMobileWithdrawal(
   };
 
   if (!res.ok) {
-    const reason = body.message || `Payout gateway error (HTTP ${res.status})`;
-    await refundFailedWithdrawalAtomic(db, created.id, reason, "failed");
-    throw new Error(reason);
+    const rawReason = body.message || `Payout gateway error (HTTP ${res.status})`;
+    await refundFailedWithdrawalAtomic(db, lockedRow.id, rawReason, "failed");
+    throw new Error(`${rawReason}. Player balance has been automatically refunded.`);
   }
 
   const providerRef = body.data?.reference || body.data?.id || null;
@@ -1333,25 +1455,108 @@ export async function initiateSnippeMobileWithdrawal(
       ...(nextStatus === "completed" ? { completedAt: new Date() } : {}),
       updatedAt: new Date(),
     })
-    .where(eq(withdrawals.id, created.id));
+    .where(eq(withdrawals.id, lockedRow.id));
 
   return {
-    withdrawalId: created.id,
-    idempotencyKey,
-    providerReference: providerRef,
+    withdrawalId: lockedRow.id,
     status: nextStatus,
-    country,
-    amount: amountLocal,
-    currency: walletCurrency,
-    amountTzs,
-    phoneNumber: parsedPhone.msisdn,
-    recipientName,
-    network: channel,
+    providerReference: providerRef,
     message:
       nextStatus === "completed"
-        ? "Withdrawal sent! Funds have been dispatched to your Mobile Money account."
-        : "Withdrawal submitted! Your Mobile Money payout is being processed.",
+        ? `Withdrawal #${lockedRow.id} approved and sent to ${lockedRow.phoneNumber}.`
+        : `Withdrawal #${lockedRow.id} approved and dispatched for processing.`,
   };
+}
+
+/**
+ * Manager-only rejection with atomic idempotent refund back to the player's wallet.
+ */
+export async function rejectAndRefundSnippeWithdrawal(params: {
+  withdrawalId: number;
+  managerUserId: number;
+  reason: string;
+}): Promise<{ withdrawalId: number; refunded: boolean; status: string }> {
+  const db = await ensureDatabaseReady();
+  const reasonText = params.reason.trim() || "Rejected by manager review.";
+
+  return await db.transaction(async (tx) => {
+    const dbTx = tx as unknown as AppDatabase;
+    await dbTx.execute(sql`SELECT id FROM withdrawals WHERE id = ${params.withdrawalId} FOR UPDATE`);
+    const [row] = await dbTx
+      .select()
+      .from(withdrawals)
+      .where(eq(withdrawals.id, params.withdrawalId))
+      .limit(1);
+
+    if (!row) throw new Error("Withdrawal request not found.");
+    if (row.status !== "awaiting_approval") {
+      throw new Error(`Withdrawal #${row.id} cannot be rejected (current status: ${row.status}).`);
+    }
+
+    const refundIdemKey = `snippe-withdraw-refund:${row.id}`;
+    const [existingRefund] = await dbTx
+      .select({ id: walletTransactions.id })
+      .from(walletTransactions)
+      .where(eq(walletTransactions.idempotencyKey, refundIdemKey))
+      .limit(1);
+
+    let refunded = false;
+    if (!existingRefund) {
+      const lockedWallet = await dbTx.execute(
+        sql`SELECT id, balance FROM wallets WHERE id = ${row.walletId} FOR UPDATE`
+      );
+      const wRow = (lockedWallet.rows as Array<{ id: number; balance: string }>)[0];
+      if (wRow) {
+        const amt = roundMoney(parseFloat(row.amount));
+        const before = roundMoney(parseFloat(wRow.balance));
+        const after = roundMoney(before + amt);
+        await dbTx
+          .update(wallets)
+          .set({ balance: after.toFixed(2), updatedAt: new Date() })
+          .where(eq(wallets.id, row.walletId));
+        await dbTx.insert(walletTransactions).values({
+          walletId: row.walletId,
+          userId: row.userId,
+          txType: "withdrawal_refund",
+          amount: amt.toFixed(2),
+          balanceBefore: before.toFixed(2),
+          balanceAfter: after.toFixed(2),
+          referenceType: "withdrawal",
+          referenceId: String(row.id),
+          idempotencyKey: refundIdemKey,
+          description: `Withdrawal rejected & refunded (${reasonText})`,
+          metadata: {
+            withdrawalId: row.id,
+            rejectedByUserId: params.managerUserId,
+            reason: reasonText,
+          },
+        });
+        refunded = true;
+      }
+    }
+
+    await dbTx
+      .update(withdrawals)
+      .set({
+        status: "rejected",
+        failureReason: reasonText,
+        rejectedByUserId: params.managerUserId,
+        rejectedAt: new Date(),
+        managerNotes: reasonText,
+        updatedAt: new Date(),
+      })
+      .where(eq(withdrawals.id, row.id));
+
+    await dbTx.insert(auditLogs).values({
+      userId: row.userId,
+      action: "payment.withdrawal_rejected",
+      entityType: "withdrawal",
+      entityId: String(row.id),
+      details: { reason: reasonText, refunded, rejectedByUserId: params.managerUserId },
+    });
+
+    return { withdrawalId: row.id, refunded, status: "rejected" };
+  });
 }
 
 /**
@@ -1460,7 +1665,13 @@ export async function verifyAndReconcileSnippeWithdrawal(withdrawalId: number, u
     .limit(1);
 
   if (!wd) throw new Error("Withdrawal not found.");
-  if (wd.status === "completed" || wd.status === "failed" || wd.status === "reversed") {
+  if (
+    wd.status === "completed" ||
+    wd.status === "failed" ||
+    wd.status === "reversed" ||
+    wd.status === "rejected" ||
+    wd.status === "awaiting_approval"
+  ) {
     return { status: wd.status, withdrawalId: wd.id, changed: false };
   }
   if (!wd.providerReference) {

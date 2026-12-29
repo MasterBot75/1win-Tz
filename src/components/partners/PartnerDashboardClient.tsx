@@ -14,12 +14,14 @@ import {
   ChevronsRight,
   Copy,
   FileText,
+  Filter,
   Headphones,
   HelpCircle,
   Image as ImageIcon,
   LayoutGrid,
   Link2,
   Lock,
+  Maximize2,
   Menu,
   MessageSquare,
   Moon,
@@ -38,7 +40,6 @@ import {
   X,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand/BrandLogo";
-import { EastAfricaFlagSvg } from "@/components/payments/MobileMoneyLogos";
 import {
   PartnerAccountSettingsView,
   PartnerContactsModal,
@@ -148,19 +149,37 @@ export function PartnerDashboardClient() {
   const [partnerTheme, setPartnerTheme] = useState<"dark" | "light">("dark");
 
   useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+
     try {
-      const saved = window.localStorage.getItem("1wintz_partner_theme");
-      if (saved === "light" || saved === "dark") setPartnerTheme(saved);
+      const saved = window.localStorage.getItem("1wintz_partner_theme_mode");
+      if (saved === "light" || saved === "dark") {
+        setPartnerTheme(saved);
+      } else {
+        setPartnerTheme(mq.matches ? "light" : "dark");
+      }
     } catch {
-      // ignore storage access errors
+      setPartnerTheme(mq.matches ? "light" : "dark");
     }
+
+    const handleChange = (e: MediaQueryListEvent) => {
+      setPartnerTheme(e.matches ? "light" : "dark");
+      try {
+        window.localStorage.removeItem("1wintz_partner_theme_mode");
+      } catch {
+        // ignore
+      }
+    };
+
+    mq.addEventListener?.("change", handleChange);
+    return () => mq.removeEventListener?.("change", handleChange);
   }, []);
 
   function togglePartnerTheme() {
     setPartnerTheme((prev) => {
       const next = prev === "dark" ? "light" : "dark";
       try {
-        window.localStorage.setItem("1wintz_partner_theme", next);
+        window.localStorage.setItem("1wintz_partner_theme_mode", next);
       } catch {
         // ignore
       }
@@ -191,11 +210,13 @@ export function PartnerDashboardClient() {
     depositAmountUsd: true,
   });
 
-  // Modals (Year in review, Contacts, Rate manager, Support chat)
+  // Modals (Year in review, Contacts, Rate manager, Support chat, Mobile filters & chart expand)
   const [yearReviewOpen, setYearReviewOpen] = useState(false);
   const [contactsModalOpen, setContactsModalOpen] = useState(false);
   const [rateModalOpen, setRateModalOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [chartExpanded, setChartExpanded] = useState(false);
 
   // Create Link / Promo Form
   const [campaignName, setCampaignName] = useState("");
@@ -220,8 +241,15 @@ export function PartnerDashboardClient() {
         const json = (await res.json()) as PartnerDashboardPayload;
         setData(json);
         if (json.dashboard?.affiliate) {
-          setPayoutMethod(json.dashboard.affiliate.payoutMethod || "mpesa");
-          setPayoutAccount(json.dashboard.affiliate.payoutAccount || user?.email || "");
+          setPayoutMethod(json.dashboard.affiliate.payoutMethod || "gaming_account");
+          const savedAcc = json.dashboard.affiliate.payoutAccount || "";
+          setPayoutAccount((prev) =>
+            prev.trim()
+              ? prev
+              : savedAcc.includes("@")
+              ? savedAcc
+              : user?.email || ""
+          );
         }
       }
     } finally {
@@ -288,6 +316,11 @@ export function PartnerDashboardClient() {
       setPayoutErr("Enter a valid USD withdrawal amount.");
       return;
     }
+    const targetEmail = (payoutAccount || user?.email || "").trim().toLowerCase();
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      setPayoutErr("Enter a valid 1win player account email address.");
+      return;
+    }
     setRequestingPayout(true);
     try {
       const rate = data?.dashboard?.usdRateTzs || DEFAULT_TZS_PER_USD;
@@ -297,18 +330,19 @@ export function PartnerDashboardClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           amount: amountTzs,
-          payoutMethod,
-          payoutAccount,
+          payoutMethod: "gaming_account",
+          payoutAccount: targetEmail,
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setPayoutErr(json.error || "Could not submit withdrawal request.");
+        setPayoutErr(json.error || "Could not process withdrawal.");
         return;
       }
-      setPayoutMsg(`Withdrawal request for ${formatUSD(numUsd)} submitted successfully.`);
+      const creditedEmail = json.payout?.payoutAccount || targetEmail;
+      setPayoutMsg(`${formatUSD(numUsd)} transferred directly to 1win gaming account (${creditedEmail}).`);
       setPayoutUsd("");
-      await loadDashboard();
+      await Promise.all([loadDashboard(), refreshUser()]);
     } finally {
       setRequestingPayout(false);
     }
@@ -399,7 +433,10 @@ export function PartnerDashboardClient() {
 
   if (loading || authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0E1116] text-white">
+      <div
+        data-partner-theme={partnerTheme}
+        className="flex min-h-screen items-center justify-center bg-[#0E1116] text-white transition-colors duration-200"
+      >
         <div className="rounded-2xl border border-white/[0.07] bg-[#171B22] px-8 py-6 text-sm font-medium text-[#94A3B8]">
           Loading 1WIN TZ Partners Dashboard...
         </div>
@@ -409,11 +446,19 @@ export function PartnerDashboardClient() {
 
   if (!user || !data?.enrolled || !dash) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#0E1116] p-4 text-white">
+      <div
+        data-partner-theme={partnerTheme}
+        className="flex min-h-screen flex-col items-center justify-center bg-[#0E1116] p-4 text-white transition-colors duration-200"
+      >
         <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#171B22] p-8 text-center shadow-2xl">
           <div className="mx-auto mb-5 inline-flex flex-col items-center leading-none">
-            <BrandLogo variant="compact" className="h-7" />
-            <span className="mt-1 rounded-[3px] bg-white px-1.5 py-[1.5px] text-[8.5px] font-black tracking-[0.11em] text-[#070A12] uppercase">
+            <BrandLogo variant={partnerTheme === "light" ? "horizontal-light" : "compact"} hideFlag className="h-7" />
+            <span
+              className={cn(
+                "mt-1 rounded-[3px] px-1.5 py-[1.5px] text-[8.5px] font-black tracking-[0.11em] uppercase",
+                partnerTheme === "light" ? "partner-keep-white bg-[#0B1220] text-white" : "bg-white text-[#070A12]"
+              )}
+            >
               PARTNERS
             </span>
           </div>
@@ -663,7 +708,6 @@ export function PartnerDashboardClient() {
               {partnerTheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5 text-[#0075FF]" />}
             </button>
             <span className="ml-auto inline-flex items-center gap-1 rounded-lg bg-[#252A34] px-2 py-1.5 text-[11px] font-semibold text-white">
-              <EastAfricaFlagSvg country="TZ" className="h-3 w-4 rounded-xs" />
               <span>EN</span>
               <ChevronDown className="h-3 w-3 text-[#94A3B8]" />
             </span>
@@ -724,16 +768,8 @@ export function PartnerDashboardClient() {
         {/* TOP HEADER BAR */}
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-white/[0.06] bg-[#12151C]/95 px-4 backdrop-blur-md sm:px-7">
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              aria-label="Open menu"
-              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#252A34] text-white lg:hidden"
-            >
-              <Menu className="h-4.5 w-4.5" />
-            </button>
             <Link href="/partners" className="flex flex-col items-start leading-none">
-              <BrandLogo variant={isLight ? "horizontal-light" : "compact"} className={isLight ? "h-6" : "h-5"} />
+              <BrandLogo variant={isLight ? "horizontal-light" : "compact"} hideFlag className={isLight ? "h-6" : "h-5"} />
               <span
                 className={cn(
                   "mt-0.5 rounded-[2px] px-1 py-[1px] text-[7.5px] font-black tracking-[0.1em] uppercase",
@@ -745,7 +781,17 @@ export function PartnerDashboardClient() {
             </Link>
           </div>
 
-          <div className="flex items-center gap-4 sm:gap-6">
+          <div className="flex items-center gap-3 sm:gap-5">
+            {/* Mobile compact Trophy button */}
+            <button
+              type="button"
+              onClick={() => setYearReviewOpen(true)}
+              aria-label="Year in review"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#252A34] text-[#9AA3B2] transition hover:bg-[#303746] hover:text-white sm:hidden"
+            >
+              <Trophy className="h-4 w-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => setYearReviewOpen(true)}
@@ -762,7 +808,7 @@ export function PartnerDashboardClient() {
               <p className="mt-0.5 text-[13.5px] font-bold text-white tabular-nums">{modelTopLabel.value}</p>
             </div>
 
-            <div className="h-7 w-px bg-white/[0.08]" />
+            <div className="hidden h-7 w-px bg-white/[0.08] sm:block" />
 
             <button
               type="button"
@@ -770,18 +816,20 @@ export function PartnerDashboardClient() {
               className="text-right leading-tight transition hover:opacity-85"
             >
               <p className="text-[11px] font-medium text-[#8E96A4]">Balance</p>
-              <p className="mt-0.5 text-[13.5px] font-bold text-white tabular-nums">{formatUSD(balanceUsd)}</p>
+              <p className="mt-0.5 text-[13.5px] font-bold text-white tabular-nums">
+                {formatUSD(balanceUsd)}
+              </p>
             </button>
           </div>
         </header>
 
         {/* MAIN CONTENT AREA */}
-        <main className="flex-1 px-4 py-6 sm:px-7">
+        <main className="flex-1 px-4 py-5 pb-24 sm:px-7 sm:py-6 lg:pb-8">
           {/* 1. DASHBOARD */}
           {activeNav === "dashboard" && (
-            <div className="mx-auto max-w-[1380px] space-y-5">
+            <div className="mx-auto max-w-[1380px] space-y-4 sm:space-y-5">
               <div className="flex items-center justify-between">
-                <h1 className="text-[28px] font-bold tracking-tight text-white">Dashboard</h1>
+                <h1 className="text-[26px] font-bold tracking-tight text-white sm:text-[28px]">Dashboard</h1>
                 <div className="relative">
                   <select
                     value={timeRange}
@@ -798,66 +846,96 @@ export function PartnerDashboardClient() {
                 </div>
               </div>
 
-              {/* 5+4 KPI Cards */}
+              {/* Mobile: Full-width Income card + 2×4 KPI grid; Desktop: 5+4 grid */}
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-                <div className="rounded-xl bg-gradient-to-br from-[#0075FF] to-[#2684FF] px-4 py-4 shadow-[0_10px_28px_rgba(0,117,255,0.28)]">
-                  <p className="text-[12px] font-medium text-blue-100">Income</p>
-                  <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
+                <div className="col-span-2 flex min-h-[90px] flex-col justify-between rounded-2xl bg-gradient-to-br from-[#0075FF] to-[#1E88FF] px-5 py-4 shadow-[0_10px_28px_rgba(0,117,255,0.28)] md:col-span-1 md:rounded-xl md:px-4">
+                  <p className="text-[12.5px] font-medium text-blue-100">
+                    Income
+                  </p>
+                  <p className="mt-1.5 text-[26px] font-bold tracking-tight text-white tabular-nums md:mt-2 md:text-[22px]">
                     {formatUSD(incomeUsd, true)}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Clicks</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">Clicks</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {dash.stats.totalClicks.toLocaleString()}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Registrations</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">Registrations</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {dash.stats.totalRegistrations.toLocaleString()}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">First deposits</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">First deposits</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {dash.stats.totalFtds.toLocaleString()}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Average income per player</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium leading-snug text-[#8E96A4]">Average income per player</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {formatUSD(avgIncomeUsd, true)}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Number of deposits</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">Number of deposits</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {(dash.stats.numberOfDeposits ?? dash.stats.totalFtds).toLocaleString()}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Deposit amount</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">Deposit amount</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {formatUSD(depositAmountUsd)}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Click2Reg</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">Click2Reg</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {dash.stats.click2RegPct ?? 0}%
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#12151B] px-4 py-4">
-                  <p className="text-[12px] font-medium text-[#8E96A4]">Reg2Dep</p>
+                <div className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-3.5 md:rounded-xl md:py-4">
+                  <p className="text-[12.5px] font-medium text-[#8E96A4]">Reg2Dep</p>
                   <p className="mt-2 text-[22px] font-bold tracking-tight text-white tabular-nums">
                     {dash.stats.reg2DepPct ?? 0}%
                   </p>
                 </div>
               </div>
 
-              {/* Analytics Filter Strip */}
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              {/* Mobile Analytics Header + Filters Button + Expand Button */}
+              <div className="space-y-3 pt-1 lg:hidden">
+                <div className="flex items-baseline gap-2.5">
+                  <h2 className="text-[20px] font-bold text-white">Analytics</h2>
+                  <span className="text-[12.5px] font-medium text-[#8E96A4] tabular-nums">
+                    {periodRangeLabel.replace(/\s-\s/, " – ")}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setMobileFiltersOpen(true)}
+                    className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-[#1D212A] text-[13.5px] font-semibold text-[#CBD5E1] transition hover:text-white"
+                  >
+                    <Filter className="h-4 w-4 text-[#8E96A4]" />
+                    <span>Filters</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartExpanded(true)}
+                    aria-label="Expand analytics chart"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/[0.07] bg-[#1D212A] text-[#8E96A4] transition hover:text-white"
+                  >
+                    <Maximize2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Desktop Analytics Filter Strip */}
+              <div className="hidden flex-wrap items-center gap-3 pt-1 lg:flex">
                 <h2 className="mr-1 text-[18px] font-bold text-white">Analytics</h2>
                 <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.07] bg-[#1D212A] px-3.5 py-2">
                   <div>
@@ -1065,7 +1143,7 @@ export function PartnerDashboardClient() {
                       setLinkError(null);
                       setCreateModalMode("link");
                     }}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#0075FF] px-4 py-2.5 text-xs font-bold text-white shadow-[0_6px_20px_rgba(0,117,255,0.35)] transition hover:bg-[#1E88FF]"
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#0075FF] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#1E88FF]"
                   >
                     <span>Create link</span>
                     <Plus className="h-4 w-4" />
@@ -1111,7 +1189,6 @@ export function PartnerDashboardClient() {
                               {LANDING_LABEL[l.targetPath] || "Main"}
                             </a>
                             <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[#8E96A4]">
-                              <EastAfricaFlagSvg country={cCode} className="h-3 w-4 rounded-xs" />
                               <span>{COUNTRY_NAME[cCode]}</span>
                             </div>
                           </td>
@@ -1175,7 +1252,7 @@ export function PartnerDashboardClient() {
                       setLinkError(null);
                       setCreateModalMode("promo");
                     }}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#0075FF] px-4 py-2.5 text-xs font-bold text-white shadow-[0_6px_20px_rgba(0,117,255,0.35)] transition hover:bg-[#1E88FF]"
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#0075FF] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#1E88FF]"
                   >
                     <span>Create promo code</span>
                     <Plus className="h-4 w-4" />
@@ -1329,18 +1406,57 @@ export function PartnerDashboardClient() {
         </main>
       </div>
 
+      {/* MOBILE BOTTOM NAVIGATION BAR (Exact 5-Tab Bar) */}
+      <nav
+        aria-label="Partner mobile navigation"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.07] bg-[#12151C]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+      >
+        <div className="grid h-16 grid-cols-5 items-center px-1">
+          {[
+            { id: "menu" as const, label: "Menu", icon: Menu, active: mobileDrawerOpen },
+            { id: "dashboard" as const, label: "Dashboard", icon: LayoutGrid, active: activeNav === "dashboard" && !mobileDrawerOpen },
+            { id: "links" as const, label: "Links", icon: Share2, active: activeNav === "links" && !mobileDrawerOpen },
+            { id: "statistics" as const, label: "Statistics", icon: BarChart3, active: activeNav === "statistics" && !mobileDrawerOpen },
+            { id: "withdrawals" as const, label: "Withdrawals", icon: Wallet, active: activeNav === "withdrawals" && !mobileDrawerOpen },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  if (tab.id === "menu") {
+                    setMobileDrawerOpen((v) => !v);
+                  } else {
+                    setMobileDrawerOpen(false);
+                    setActiveNav(tab.id);
+                  }
+                }}
+                className={cn(
+                  "flex flex-col items-center justify-center gap-1 py-1 text-[10.5px] font-semibold transition",
+                  tab.active ? "text-[#0075FF]" : "text-[#8E96A4] hover:text-white"
+                )}
+              >
+                <Icon className={cn("h-5 w-5", tab.active && tab.id === "dashboard" && "fill-[#0075FF] text-[#0075FF]")} />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {/* FLOATING BOTTOM-RIGHT SUPPORT CHAT BUTTON */}
       <button
         type="button"
         onClick={() => setSupportOpen((v) => !v)}
         aria-label="Partner support chat"
-        className="fixed right-5 bottom-5 z-30 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-[#252A34] text-[#CBD5E1] shadow-2xl transition hover:bg-[#0075FF] hover:text-white"
+        className="fixed right-4 bottom-20 z-30 flex h-12 w-12 items-center justify-center rounded-full border border-white/10 bg-[#252A34] text-[#CBD5E1] shadow-2xl transition hover:bg-[#0075FF] hover:text-white lg:right-5 lg:bottom-5 lg:rounded-2xl"
       >
         <MessageSquare className="h-5 w-5" />
       </button>
 
       {supportOpen && (
-        <div className="fixed right-5 bottom-20 z-40 w-80 rounded-2xl border border-white/10 bg-[#171B22] p-4 shadow-2xl">
+        <div className="fixed right-4 bottom-36 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/10 bg-[#171B22] p-4 shadow-2xl lg:right-5 lg:bottom-20">
           <div className="flex items-center justify-between">
             <p className="text-sm font-bold text-white">Partner Support 24/7</p>
             <button type="button" onClick={() => setSupportOpen(false)} className="text-[#8E96A4] hover:text-white">
@@ -1418,7 +1534,7 @@ export function PartnerDashboardClient() {
                   required={createModalMode === "promo"}
                   value={promoCode}
                   onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. PES01"
+                  placeholder="e.g. VIP2026"
                   className="w-full rounded-xl border border-white/10 bg-[#1D212A] px-3.5 py-2.5 font-mono text-xs text-white placeholder-[#6B7280] outline-none focus:border-[#0075FF]"
                 />
               </div>
@@ -1477,6 +1593,181 @@ export function PartnerDashboardClient() {
                 <p className="text-[11px] text-[#9AA3B2]">First Deposits</p>
                 <p className="mt-1 text-xl font-bold text-white">{dash.stats.totalFtds}</p>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MOBILE ANALYTICS FILTERS SHEET */}
+      {mobileFiltersOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/65 lg:hidden"
+          onClick={() => setMobileFiltersOpen(false)}
+        >
+          <div
+            className="w-full rounded-t-3xl border-t border-white/10 bg-[#171B22] p-5 pb-7 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-white">Analytics Filters</h3>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                className="rounded-lg p-1 text-[#8E96A4] hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block font-semibold text-[#8E96A4]">Period</label>
+                <select
+                  value={timeRange}
+                  onChange={(e) => setTimeRange(e.target.value as TimeRange)}
+                  className="h-11 w-full rounded-xl border border-white/10 bg-[#1D212A] px-3.5 text-white outline-none focus:border-[#0075FF]"
+                >
+                  <option value="all">All time</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="today">Today</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[#8E96A4]">Links</label>
+                <select
+                  value={selectedLinkId}
+                  onChange={(e) => setSelectedLinkId(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-white/10 bg-[#1D212A] px-3.5 text-white outline-none focus:border-[#0075FF]"
+                >
+                  <option value="all">All links</option>
+                  {dash.links.map((l) => (
+                    <option key={l.id} value={String(l.id)}>{l.campaignName}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[#8E96A4]">Promo codes</label>
+                <select
+                  value={selectedPromo}
+                  onChange={(e) => setSelectedPromo(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-white/10 bg-[#1D212A] px-3.5 text-white outline-none focus:border-[#0075FF]"
+                >
+                  <option value="all">All promo codes</option>
+                  {dash.links.filter((l) => l.promoCode).map((l) => (
+                    <option key={l.id} value={l.promoCode || ""}>{l.promoCode}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[#8E96A4]">Countries</label>
+                <select
+                  value={selectedCountry}
+                  onChange={(e) => setSelectedCountry(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-white/10 bg-[#1D212A] px-3.5 text-white outline-none focus:border-[#0075FF]"
+                >
+                  <option value="all">All countries</option>
+                  <option value="TZ">Tanzania</option>
+                  <option value="KE">Kenya</option>
+                  <option value="UG">Uganda</option>
+                </select>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  resetFilters();
+                  setMobileFiltersOpen(false);
+                }}
+                className="h-11 flex-1 rounded-xl border border-white/10 bg-[#252A34] text-xs font-bold text-[#CBD5E1]"
+              >
+                Reset filters
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                className="h-11 flex-1 rounded-xl bg-[#0075FF] text-xs font-bold text-white"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULLSCREEN EXPANDED CHART MODAL */}
+      {chartExpanded && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3"
+          onClick={() => setChartExpanded(false)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-2xl border border-white/10 bg-[#12151B] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">Analytics</h3>
+                <p className="text-[11px] text-[#8E96A4] tabular-nums">{periodRangeLabel}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChartExpanded(false)}
+                className="rounded-lg p-1.5 text-[#8E96A4] hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="w-full overflow-x-auto">
+              <svg
+                viewBox={`0 0 ${chartGeom.W} ${chartGeom.H}`}
+                className="h-[300px] w-full min-w-[600px]"
+              >
+                {chartGeom.leftTicks.map((tick, i) => {
+                  const y = chartGeom.yCount(tick);
+                  const rightVal = chartGeom.rightTicks[i] ?? 0;
+                  return (
+                    <g key={i}>
+                      <line
+                        x1={chartGeom.padL}
+                        y1={y}
+                        x2={chartGeom.W - chartGeom.padR}
+                        y2={y}
+                        stroke={isLight ? "rgba(15,23,42,0.08)" : "rgba(255,255,255,0.06)"}
+                        strokeWidth="1"
+                      />
+                      <text x={chartGeom.padL - 10} y={y + 4} textAnchor="end" fill="#6B7280" fontSize="10.5">
+                        {tick}
+                      </text>
+                      <text x={chartGeom.W - chartGeom.padR + 10} y={y + 4} textAnchor="start" fill="#6B7280" fontSize="10.5">
+                        {rightVal < 0 ? `-$${Math.abs(rightVal)}` : `$${rightVal}`}
+                      </text>
+                    </g>
+                  );
+                })}
+                {chartPoints.map((pt, idx) => {
+                  const showLabel = chartPoints.length <= 12 || idx % 2 === 0 || idx === chartPoints.length - 1;
+                  if (!showLabel) return null;
+                  return (
+                    <text key={pt.dateKey} x={chartGeom.xFor(idx)} y={chartGeom.H - 10} textAnchor="middle" fill="#6B7280" fontSize="10">
+                      {pt.label}
+                    </text>
+                  );
+                })}
+                {chartGeom.paths.map((series) =>
+                  visibleSeries[series.key] ? (
+                    <path
+                      key={series.key}
+                      d={series.d}
+                      fill="none"
+                      stroke={series.color}
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : null
+                )}
+              </svg>
             </div>
           </div>
         </div>

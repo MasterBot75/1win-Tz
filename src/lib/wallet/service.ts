@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { ensureDatabaseReady, type AppDatabase } from "@/db";
-import { users, wallets, walletTransactions } from "@/db/schema";
+import { userProfiles, users, wallets, walletTransactions } from "@/db/schema";
 import { isDemoEmail } from "@/lib/auth/demo";
 import { formatMoney, roundMoney } from "@/lib/utils";
 
@@ -28,6 +28,8 @@ export class WalletError extends Error {
 
 export interface WalletMutationInput {
   userId: number;
+  walletId?: number;
+  currency?: string;
   amount: number; // positive amount
   direction: "credit" | "debit";
   txType: WalletTxType;
@@ -47,6 +49,7 @@ export async function mutateDemoWalletTx(
   input: WalletMutationInput
 ): Promise<{
   walletId: number;
+  currency: string;
   balanceBefore: number;
   balanceAfter: number;
   duplicate: boolean;
@@ -64,15 +67,21 @@ export async function mutateDemoWalletTx(
     .limit(1);
 
   if (existingTx) {
+    const [existingWallet] = await tx
+      .select({ currency: wallets.currency })
+      .from(wallets)
+      .where(eq(wallets.id, existingTx.walletId))
+      .limit(1);
     return {
       walletId: existingTx.walletId,
+      currency: (existingWallet?.currency || input.currency || "TZS").toUpperCase(),
       balanceBefore: parseFloat(existingTx.balanceBefore),
       balanceAfter: parseFloat(existingTx.balanceAfter),
       duplicate: true,
     };
   }
 
-  // Determine active wallet type based on email (demo emails use demo wallet; real accounts use real wallet)
+  // Determine active wallet type & selected currency for the user
   const [userRow] = await tx
     .select({ email: users.email })
     .from(users)
@@ -80,13 +89,45 @@ export async function mutateDemoWalletTx(
     .limit(1);
   const preferredType = isDemoEmail(userRow?.email) ? "demo" : "real";
 
-  // Lock the user's active wallet row using SELECT ... FOR UPDATE (supports TZS, KES, UGX)
-  let lockedRows = await tx.execute(
-    sql`SELECT id, balance, currency, wallet_type FROM wallets WHERE user_id = ${input.userId} AND wallet_type = ${preferredType} LIMIT 1 FOR UPDATE`
-  );
+  let targetCurrency = input.currency?.trim().toUpperCase() || null;
+  if (!targetCurrency) {
+    const [profileRow] = await tx
+      .select({ currency: userProfiles.currency, countryCode: userProfiles.countryCode })
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, input.userId))
+      .limit(1);
+    targetCurrency =
+      profileRow?.currency?.trim().toUpperCase() ||
+      (profileRow?.countryCode === "KE"
+        ? "KES"
+        : profileRow?.countryCode === "UG"
+        ? "UGX"
+        : "TZS");
+  }
+
+  // Lock the exact requested wallet (if walletId provided), else lock the user's selected currency wallet
+  let lockedRows =
+    input.walletId && input.walletId > 0
+      ? await tx.execute(
+          sql`SELECT id, balance, currency, wallet_type FROM wallets WHERE id = ${input.walletId} AND user_id = ${input.userId} LIMIT 1 FOR UPDATE`
+        )
+      : { rows: [] as Record<string, unknown>[] };
+
+  if (lockedRows.rows.length === 0 && targetCurrency) {
+    lockedRows = await tx.execute(
+      sql`SELECT id, balance, currency, wallet_type FROM wallets WHERE user_id = ${input.userId} AND wallet_type = ${preferredType} AND UPPER(currency) = ${targetCurrency} LIMIT 1 FOR UPDATE`
+    );
+  }
+
   if (lockedRows.rows.length === 0) {
     lockedRows = await tx.execute(
-      sql`SELECT id, balance, currency, wallet_type FROM wallets WHERE user_id = ${input.userId} LIMIT 1 FOR UPDATE`
+      sql`SELECT id, balance, currency, wallet_type FROM wallets WHERE user_id = ${input.userId} AND wallet_type = ${preferredType} ORDER BY balance DESC, id ASC LIMIT 1 FOR UPDATE`
+    );
+  }
+
+  if (lockedRows.rows.length === 0) {
+    lockedRows = await tx.execute(
+      sql`SELECT id, balance, currency, wallet_type FROM wallets WHERE user_id = ${input.userId} ORDER BY balance DESC, id ASC LIMIT 1 FOR UPDATE`
     );
   }
 
@@ -98,7 +139,7 @@ export async function mutateDemoWalletTx(
   }
 
   const walletId = Number(row.id);
-  const walletCurrency = row.currency || "TZS";
+  const walletCurrency = (row.currency || targetCurrency || "TZS").toUpperCase();
   const balanceBefore = roundMoney(parseFloat(row.balance));
   const delta = input.direction === "credit" ? safeAmount : -safeAmount;
   const balanceAfter = roundMoney(balanceBefore + delta);
@@ -132,7 +173,7 @@ export async function mutateDemoWalletTx(
     metadata: input.metadata ?? null,
   });
 
-  return { walletId, balanceBefore, balanceAfter, duplicate: false };
+  return { walletId, currency: walletCurrency, balanceBefore, balanceAfter, duplicate: false };
 }
 
 export async function demoDepositCredits(
@@ -169,14 +210,32 @@ export async function getUserWalletAndTransactions(userId: number, limit = 50) {
     .limit(1);
   const preferredType = isDemoEmail(userRow?.email) ? "demo" : "real";
 
-  let [wallet] = await db
+  const [profileRow] = await db
+    .select({ currency: userProfiles.currency, countryCode: userProfiles.countryCode })
+    .from(userProfiles)
+    .where(eq(userProfiles.userId, userId))
+    .limit(1);
+  const activeCurrency =
+    profileRow?.currency?.trim().toUpperCase() ||
+    (profileRow?.countryCode === "KE"
+      ? "KES"
+      : profileRow?.countryCode === "UG"
+      ? "UGX"
+      : "TZS");
+
+  const userWallets = await db
     .select()
     .from(wallets)
-    .where(and(eq(wallets.userId, userId), eq(wallets.walletType, preferredType)))
-    .limit(1);
+    .where(and(eq(wallets.userId, userId), eq(wallets.walletType, preferredType)));
+
+  let wallet =
+    userWallets.find((w) => w.currency.toUpperCase() === activeCurrency) ??
+    userWallets[0] ??
+    null;
 
   if (!wallet) {
-    [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
+    const [fallback] = await db.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
+    wallet = fallback ?? null;
   }
 
   if (!wallet) return null;

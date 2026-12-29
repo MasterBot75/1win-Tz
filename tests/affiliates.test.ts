@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ensureDatabaseReady } from "../src/db";
-import { users } from "../src/db/schema";
+import { users, wallets, walletTransactions } from "../src/db/schema";
 import { generatePublicId, hashPassword } from "../src/lib/auth/crypto";
 import {
   attributeReferralOnRegistration,
@@ -147,5 +147,202 @@ describe("1WIN TZ Affiliate Program (RevShare, CPA & Hybrid Engine)", () => {
 
     const dashAfter = await getAffiliateDashboardData(partnerUser.id);
     expect(dashAfter?.stats.availableBalance).toBe(25000);
+  });
+
+  it("allows negative 50% RevShare income and balance when players win more than they lose and blocks withdrawals", async () => {
+    const db = await ensureDatabaseReady();
+    const ts = Date.now() + 77;
+
+    const [partnerUser] = await db
+      .insert(users)
+      .values({
+        publicId: generatePublicId("usr"),
+        username: `negpartner_${ts}`,
+        email: `negpartner_${ts}@1wintz.test`,
+        passwordHash: hashPassword("PartnerPass!2026"),
+        status: "active",
+      })
+      .returning();
+
+    const [referredUser] = await db
+      .insert(users)
+      .values({
+        publicId: generatePublicId("usr"),
+        username: `negplayer_${ts}`,
+        email: `negplayer_${ts}@1wintz.test`,
+        passwordHash: hashPassword("PlayerPass!2026"),
+        status: "active",
+      })
+      .returning();
+
+    const aff = await createAffiliateAccount({
+      userId: partnerUser.id,
+      companyName: "Neg RevShare Media",
+      countryCode: "TZ",
+      trafficSource: "telegram_whatsapp",
+      commissionModel: "revshare",
+      payoutMethod: "gaming_account",
+      payoutAccount: partnerUser.email,
+      preferredCode: `NEGRS${String(ts).slice(-4)}`,
+    });
+    expect(parseFloat(aff.revshareRate)).toBe(50);
+
+    await attributeReferralOnRegistration({
+      referredUserId: referredUser.id,
+      countryCode: "TZ",
+      promoCode: aff.affiliateCode,
+    });
+
+    // Player bets 100,000 TZS and wins 300,000 TZS -> NGR = -200,000 TZS -> 50% RevShare = -100,000 TZS (-$40.00)
+    const rs = await recordAffiliateRevShareForBet({
+      userId: referredUser.id,
+      betId: Number(String(ts).slice(-7)),
+      stake: 100000,
+      payout: 300000,
+      outcome: "won",
+    });
+    expect(rs?.commissionAmount).toBe(-100000);
+
+    const dash = await getAffiliateDashboardData(partnerUser.id);
+    expect(dash?.stats.revshareEarned).toBe(-100000);
+    expect(dash?.stats.totalEarned).toBe(-100000);
+    expect(dash?.stats.availableBalance).toBe(-100000);
+
+    await expect(
+      requestAffiliatePayout({
+        userId: partnerUser.id,
+        amount: 1000,
+        payoutMethod: "gaming_account",
+        payoutAccount: partnerUser.email,
+      })
+    ).rejects.toThrow(/Negative partner commission balance/);
+  });
+
+  it("includes real-wallet casino wins and losses in 50% RevShare idempotently and excludes demo wallets", async () => {
+    const db = await ensureDatabaseReady();
+    const ts = Date.now() + 199;
+
+    const [partnerUser] = await db
+      .insert(users)
+      .values({
+        publicId: generatePublicId("usr"),
+        username: `caspartner_${ts}`,
+        email: `caspartner_${ts}@1wintz.test`,
+        passwordHash: hashPassword("PartnerPass!2026"),
+        status: "active",
+      })
+      .returning();
+
+    const [referredUser] = await db
+      .insert(users)
+      .values({
+        publicId: generatePublicId("usr"),
+        username: `casplayer_${ts}`,
+        email: `casplayer_${ts}@1wintz.test`,
+        passwordHash: hashPassword("PlayerPass!2026"),
+        status: "active",
+      })
+      .returning();
+
+    const aff = await createAffiliateAccount({
+      userId: partnerUser.id,
+      companyName: "Casino RevShare Media",
+      countryCode: "TZ",
+      trafficSource: "telegram_whatsapp",
+      commissionModel: "revshare",
+      payoutMethod: "gaming_account",
+      payoutAccount: partnerUser.email,
+      preferredCode: `CASRS${String(ts).slice(-4)}`,
+    });
+
+    await attributeReferralOnRegistration({
+      referredUserId: referredUser.id,
+      countryCode: "TZ",
+      promoCode: aff.affiliateCode,
+    });
+
+    const [realWallet] = await db
+      .insert(wallets)
+      .values({ userId: referredUser.id, walletType: "real", currency: "TZS", balance: "100000.00" })
+      .returning();
+    const [demoWallet] = await db
+      .insert(wallets)
+      .values({ userId: referredUser.id, walletType: "demo", currency: "TZS", balance: "500000.00" })
+      .returning();
+
+    // Real casino round: player stakes 10,000, wins 25,000 -> NGR = -15,000 -> 50% RevShare = -7,500
+    await db.insert(walletTransactions).values([
+      {
+        walletId: realWallet.id,
+        userId: referredUser.id,
+        txType: "bet_stake",
+        amount: "-10000.00",
+        balanceBefore: "100000.00",
+        balanceAfter: "90000.00",
+        referenceType: "mines_classic",
+        referenceId: `mc_${ts}`,
+        idempotencyKey: `cas_stake_${ts}`,
+        description: "Mines Classic stake",
+      },
+      {
+        walletId: realWallet.id,
+        userId: referredUser.id,
+        txType: "bet_payout",
+        amount: "25000.00",
+        balanceBefore: "90000.00",
+        balanceAfter: "115000.00",
+        referenceType: "mines_classic",
+        referenceId: `mc_${ts}`,
+        idempotencyKey: `cas_pay_${ts}`,
+        description: "Mines Classic payout",
+      },
+      // Refunded crash round (must net to 0)
+      {
+        walletId: realWallet.id,
+        userId: referredUser.id,
+        txType: "bet_stake",
+        amount: "-5000.00",
+        balanceBefore: "115000.00",
+        balanceAfter: "110000.00",
+        referenceType: "crash",
+        referenceId: `cr_${ts}`,
+        idempotencyKey: `cas_cr_stake_${ts}`,
+        description: "Crash stake",
+      },
+      {
+        walletId: realWallet.id,
+        userId: referredUser.id,
+        txType: "bet_void_refund",
+        amount: "5000.00",
+        balanceBefore: "110000.00",
+        balanceAfter: "115000.00",
+        referenceType: "crash",
+        referenceId: `cr_${ts}`,
+        idempotencyKey: `cas_cr_ref_${ts}`,
+        description: "Crash refund",
+      },
+      // Demo wallet round (must be completely ignored)
+      {
+        walletId: demoWallet.id,
+        userId: referredUser.id,
+        txType: "bet_stake",
+        amount: "-200000.00",
+        balanceBefore: "500000.00",
+        balanceAfter: "300000.00",
+        referenceType: "lucky_jet",
+        referenceId: `lj_demo_${ts}`,
+        idempotencyKey: `cas_demo_stake_${ts}`,
+        description: "Demo Lucky Jet stake",
+      },
+    ]);
+
+    const dash1 = await getAffiliateDashboardData(partnerUser.id);
+    expect(dash1?.stats.revshareEarned).toBe(-7500);
+    expect(dash1?.stats.availableBalance).toBe(-7500);
+
+    // Calling dashboard a second time must be 100% idempotent (no double-counting!)
+    const dash2 = await getAffiliateDashboardData(partnerUser.id);
+    expect(dash2?.stats.revshareEarned).toBe(-7500);
+    expect(dash2?.stats.availableBalance).toBe(-7500);
   });
 });

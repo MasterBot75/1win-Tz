@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
-import { Check, ChevronDown, Eye, EyeOff } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, ChevronDown, Eye, EyeOff, Lock, Mail } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { cn } from "@/lib/utils";
+import { SlidePuzzleModal } from "@/components/partners/SlidePuzzleModal";
+import { PageLoadingScreen } from "@/components/brand/PageLoadingScreen";
+import { cn, sanitizeEastAfricaLocalPhone } from "@/lib/utils";
 
 type AllowedCountry = "TZ" | "KE" | "UG";
 
@@ -80,6 +82,7 @@ function CountryFlagBadge({ country }: { country: AllowedCountry }) {
 }
 
 interface RegistrationFormProps {
+  hideTitle?: boolean;
   onSuccess?: () => void;
   onSwitchToLogin?: () => void;
 }
@@ -90,7 +93,11 @@ interface RegistrationFormProps {
  * Flag + Dial Code phone row, Email, Password, Add promocode, User Agreement checkbox, Register)
  * strictly restricted to Tanzania, Kenya, and Uganda in 1WIN TZ's dark petrol-navy & royal blue palette.
  */
-export function RegistrationForm({ onSuccess, onSwitchToLogin }: RegistrationFormProps) {
+export function RegistrationForm({
+  hideTitle = false,
+  onSuccess,
+  onSwitchToLogin,
+}: RegistrationFormProps) {
   const { refreshUser } = useAuth();
   const [country, setCountry] = useState<AllowedCountry>("TZ");
   const [currencyOpen, setCurrencyOpen] = useState(false);
@@ -101,8 +108,25 @@ export function RegistrationForm({ onSuccess, onSwitchToLogin }: RegistrationFor
   const [showPassword, setShowPassword] = useState(false);
   const [showPromo, setShowPromo] = useState(false);
   const [promoCode, setPromoCode] = useState("");
+  const [urlRefSlug, setUrlRefSlug] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const refParam = sp.get("ref") || window.sessionStorage.getItem("1wintz_ref");
+    const promoParam = sp.get("promo") || window.sessionStorage.getItem("1wintz_promo");
+    if (sp.get("ref")) window.sessionStorage.setItem("1wintz_ref", sp.get("ref")!.trim());
+    if (sp.get("promo")) window.sessionStorage.setItem("1wintz_promo", sp.get("promo")!.trim().toUpperCase());
+    if (refParam) setUrlRefSlug(refParam.trim());
+    if (promoParam) {
+      setPromoCode(promoParam.trim().toUpperCase());
+      setShowPromo(true);
+    }
+  }, []);
   const [agreed, setAgreed] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [puzzleOpen, setPuzzleOpen] = useState(false);
+  const [postPuzzleLoading, setPostPuzzleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selected = EAST_AFRICA_OPTIONS.find((c) => c.code === country) || EAST_AFRICA_OPTIONS[0];
@@ -111,22 +135,40 @@ export function RegistrationForm({ onSuccess, onSwitchToLogin }: RegistrationFor
     (/[A-Z]/.test(password) && /[0-9]/.test(password) ? 1 : 0) +
     (password.length >= 12 || /[^A-Za-z0-9]/.test(password) ? 1 : 0);
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
 
     if (!agreed) {
-      setError("Please confirm that you agree with the Conditions of the 1WIN TZ User Agreement.");
+      setError("Please confirm that you agree with the Conditions of the 1WIN website User Agreement.");
       return;
     }
 
+    const cleanLocal = sanitizeEastAfricaLocalPhone(phoneLocal, selected.dial);
+    if (cleanLocal.length !== 9) {
+      setError(`Enter a valid 9-digit ${selected.name} mobile number.`);
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+
+    setPuzzleOpen(true);
+  }
+
+  async function executeRegisterAfterPuzzle() {
+    setPuzzleOpen(false);
     setSubmitting(true);
+    setPostPuzzleLoading(true);
+    const startedAt = Date.now();
     try {
-      const cleanLocal = phoneLocal.replace(/[^0-9]/g, "").replace(/^0+/, "");
+      const cleanLocal = sanitizeEastAfricaLocalPhone(phoneLocal, selected.dial);
       const fullPhone = cleanLocal ? `${selected.dial}${cleanLocal}` : undefined;
 
       const res = await fetch("/api/auth/register", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           country: selected.code,
@@ -135,17 +177,25 @@ export function RegistrationForm({ onSuccess, onSwitchToLogin }: RegistrationFor
           email: email.trim(),
           password,
           promoCode: promoCode.trim() || undefined,
+          refSlug: urlRefSlug || undefined,
           confirmAge18: true,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        setPostPuzzleLoading(false);
         setError(data.error || "Registration failed.");
         return;
       }
       await refreshUser();
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 1800) {
+        await new Promise((r) => setTimeout(r, 1800 - elapsed));
+      }
+      setPostPuzzleLoading(false);
       onSuccess?.();
     } catch {
+      setPostPuzzleLoading(false);
       setError("Network error. Please try again.");
     } finally {
       setSubmitting(false);
@@ -154,233 +204,269 @@ export function RegistrationForm({ onSuccess, onSwitchToLogin }: RegistrationFor
 
   return (
     <div className="space-y-4">
-      {/* Centered Title */}
-      <div className="text-center">
-        <h2 className="text-2xl font-black tracking-tight text-white">Registration</h2>
-      </div>
+      {!hideTitle && (
+        <div>
+          <h2 className="text-[22px] font-bold tracking-tight text-white">Registration</h2>
+        </div>
+      )}
 
-      <form onSubmit={handleSubmit} className="space-y-3">
-          {/* 1. Currency Selector (Strictly TZS / KES / UGX only) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setCurrencyOpen((v) => !v);
-                setCountryOpen(false);
-              }}
-              className="flex w-full items-center justify-between rounded-xl border border-white/10 bg-[#081A25] px-3.5 py-3 text-left transition hover:border-white/20"
-            >
-              <span className="flex items-center gap-2.5 text-xs">
-                <span className="font-black text-[#8EA8B8]">{selected.currency}</span>
-                <span className="font-semibold text-white">{selected.currencyLabel}</span>
-              </span>
-              <ChevronDown className="h-4 w-4 text-[#8EA8B8]" />
-            </button>
-
-            {currencyOpen && (
-              <div className="absolute top-[calc(100%+6px)] right-0 left-0 z-30 overflow-hidden rounded-xl border border-white/10 bg-[#0E2736] p-1 shadow-2xl">
-                {EAST_AFRICA_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => {
-                      setCountry(opt.code);
-                      setCurrencyOpen(false);
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition",
-                      country === opt.code
-                        ? "bg-[#194055] font-extrabold text-white"
-                        : "font-semibold text-[#CFE2EC] hover:bg-[#143345]"
-                    )}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <CountryFlagBadge country={opt.code} />
-                      <span className="font-black text-[#8EA8B8]">{opt.currency}</span>
-                      <span>{opt.currencyLabel}</span>
-                    </span>
-                    {country === opt.code && <Check className="h-3.5 w-3.5 text-[#38BDF8]" />}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 2. Phone Input with Flag & Country Code Selector (Strictly TZ / KE / UG only) */}
-          <div className="relative flex items-center rounded-xl border border-white/10 bg-[#081A25] transition focus-within:border-[#0075FF]">
-            <button
-              type="button"
-              onClick={() => {
-                setCountryOpen((v) => !v);
-                setCurrencyOpen(false);
-              }}
-              aria-label="Select country"
-              className="flex shrink-0 items-center gap-1.5 border-r border-white/10 px-3 py-3 text-xs font-extrabold text-white hover:bg-white/5"
-            >
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        {/* 1. Currency Selector (Strictly TZS / KES / UGX only) */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setCurrencyOpen((v) => !v);
+              setCountryOpen(false);
+            }}
+            className="flex h-[52px] w-full items-center justify-between rounded-xl border border-[#243E4F] bg-[#0A1E2B] px-3.5 text-left transition hover:border-white/25"
+          >
+            <span className="flex items-center gap-2.5 text-[14px]">
               <CountryFlagBadge country={selected.code} />
-              <ChevronDown className="h-3.5 w-3.5 text-[#8EA8B8]" />
-            </button>
-
-            <span className="pl-3 text-xs font-extrabold text-white select-none">
-              {selected.dial}
+              <span className="font-bold text-[#8EA8B8]">{selected.currency}</span>
+              <span className="font-semibold text-white">{selected.currencyLabel}</span>
             </span>
-            <input
-              type="tel"
-              required
-              value={phoneLocal}
-              onChange={(e) => setPhoneLocal(e.target.value)}
-              placeholder={selected.placeholder}
-              className="w-full bg-transparent py-3 pr-3.5 pl-1.5 text-xs font-semibold text-white placeholder-[#6F8E9F] outline-none"
-            />
+            <ChevronDown className="h-4 w-4 text-[#9AB4C3]" />
+          </button>
 
-            {countryOpen && (
-              <div className="absolute top-[calc(100%+6px)] right-0 left-0 z-30 overflow-hidden rounded-xl border border-white/10 bg-[#0E2736] p-1 shadow-2xl">
-                {EAST_AFRICA_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => {
-                      setCountry(opt.code);
-                      setCountryOpen(false);
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition",
-                      country === opt.code
-                        ? "bg-[#194055] font-extrabold text-white"
-                        : "font-semibold text-[#CFE2EC] hover:bg-[#143345]"
-                    )}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <CountryFlagBadge country={opt.code} />
-                      <span>{opt.name}</span>
-                    </span>
-                    <span className="font-mono font-bold text-[#8EA8B8]">{opt.dial}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          {currencyOpen && (
+            <div className="absolute top-[calc(100%+6px)] right-0 left-0 z-30 overflow-hidden rounded-xl border border-white/10 bg-[#0E2736] p-1 shadow-2xl">
+              {EAST_AFRICA_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => {
+                    setCountry(opt.code);
+                    setCurrencyOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition",
+                    country === opt.code
+                      ? "bg-[#194055] font-extrabold text-white"
+                      : "font-semibold text-[#CFE2EC] hover:bg-[#143345]"
+                  )}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <CountryFlagBadge country={opt.code} />
+                    <span className="font-black text-[#8EA8B8]">{opt.currency}</span>
+                    <span>{opt.currencyLabel}</span>
+                  </span>
+                  {country === opt.code && <Check className="h-3.5 w-3.5 text-[#38BDF8]" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-          {/* 3. Email Input */}
+        {/* 2. Phone Input with Flag & Country Code Selector (Strictly TZ / KE / UG only) */}
+        <div className="relative flex h-[52px] items-center rounded-xl border border-[#243E4F] bg-[#0A1E2B] transition focus-within:border-[#0075FF]">
+          <button
+            type="button"
+            onClick={() => {
+              setCountryOpen((v) => !v);
+              setCurrencyOpen(false);
+            }}
+            aria-label="Select country"
+            className="flex h-full shrink-0 items-center gap-1.5 border-r border-white/10 px-3.5 text-white hover:bg-white/5"
+          >
+            <CountryFlagBadge country={selected.code} />
+            <ChevronDown className="h-4 w-4 text-[#9AB4C3]" />
+          </button>
+
+          <span className="pl-3.5 text-[15px] font-semibold text-white select-none">
+            {selected.dial}
+          </span>
+          <input
+            type="tel"
+            inputMode="numeric"
+            maxLength={9}
+            required
+            autoComplete="tel-national"
+            value={phoneLocal}
+            onChange={(e) => setPhoneLocal(sanitizeEastAfricaLocalPhone(e.target.value, selected.dial))}
+            onPaste={(e) => {
+              e.preventDefault();
+              setPhoneLocal(
+                sanitizeEastAfricaLocalPhone(e.clipboardData.getData("text"), selected.dial)
+              );
+            }}
+            placeholder={selected.placeholder}
+            className="h-full w-full bg-transparent pr-3.5 pl-2 text-[15px] font-medium text-white placeholder-[#7F98A8] outline-none"
+          />
+
+          {countryOpen && (
+            <div className="absolute top-[calc(100%+6px)] right-0 left-0 z-30 overflow-hidden rounded-xl border border-white/10 bg-[#0E2736] p-1 shadow-2xl">
+              {EAST_AFRICA_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => {
+                    setCountry(opt.code);
+                    setCountryOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition",
+                    country === opt.code
+                      ? "bg-[#194055] font-extrabold text-white"
+                      : "font-semibold text-[#CFE2EC] hover:bg-[#143345]"
+                  )}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <CountryFlagBadge country={opt.code} />
+                    <span>{opt.name}</span>
+                  </span>
+                  <span className="font-mono font-bold text-[#8EA8B8]">{opt.dial}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Email Input with Icon Divider */}
+        <div className="flex h-[52px] items-center rounded-xl border border-[#243E4F] bg-[#0A1E2B] transition focus-within:border-[#0075FF]">
+          <span className="flex h-full shrink-0 items-center justify-center border-r border-white/10 px-3.5 text-[#8FA9B9]">
+            <Mail className="h-4 w-4" />
+          </span>
           <input
             type="email"
             required
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="Email"
-            className="w-full rounded-xl border border-white/10 bg-[#081A25] px-3.5 py-3 text-xs font-semibold text-white placeholder-[#7F9CAC] outline-none transition focus:border-[#0075FF]"
+            className="h-full w-full bg-transparent px-3.5 text-[15px] font-medium text-white placeholder-[#7F98A8] outline-none"
           />
+        </div>
 
-          {/* 4. Password Input with Show/Hide Eye & Strength Dots */}
-          <div className="flex items-center rounded-xl border border-white/10 bg-[#081A25] px-3.5 transition focus-within:border-[#0075FF]">
-            <input
-              type={showPassword ? "text" : "password"}
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password"
-              className="w-full bg-transparent py-3 text-xs font-semibold text-white placeholder-[#7F9CAC] outline-none"
-            />
-            <div className="ml-2 flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                className="text-[#7F9CAC] transition hover:text-white"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-              <div className="flex items-center gap-1" title="Password strength">
-                {[1, 2, 3].map((dot) => (
-                  <span
-                    key={dot}
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full transition",
-                      strengthScore >= dot
-                        ? strengthScore === 3
-                          ? "bg-[#1ED760]"
-                          : strengthScore === 2
-                          ? "bg-[#0075FF]"
-                          : "bg-amber-400"
-                        : "bg-white/20"
-                    )}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* 5. Add promocode toggle */}
-          <div>
+        {/* 4. Password Input with Lock Icon Divider, Show/Hide Eye & Strength Dots */}
+        <div className="flex h-[52px] items-center rounded-xl border border-[#243E4F] bg-[#0A1E2B] transition focus-within:border-[#0075FF]">
+          <span className="flex h-full shrink-0 items-center justify-center border-r border-white/10 px-3.5 text-[#8FA9B9]">
+            <Lock className="h-4 w-4" />
+          </span>
+          <input
+            type={showPassword ? "text" : "password"}
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password"
+            className="h-full w-full bg-transparent px-3.5 text-[15px] font-medium text-white placeholder-[#7F98A8] outline-none"
+          />
+          <div className="mr-3 flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowPromo((v) => !v)}
-              className="text-xs font-extrabold text-[#2D93FF] transition hover:text-[#60AFFF]"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              className="text-[#7F9CAC] transition hover:text-white"
             >
-              {showPromo ? "Hide promocode" : "Add promocode"}
+              {showPassword ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
             </button>
-
-            {showPromo && (
-              <input
-                type="text"
-                value={promoCode}
-                onChange={(e) => setPromoCode(e.target.value)}
-                placeholder="Enter promocode (optional)"
-                className="mt-2 w-full rounded-xl border border-white/10 bg-[#081A25] px-3.5 py-2.5 text-xs font-semibold text-white placeholder-[#7F9CAC] outline-none focus:border-[#0075FF]"
-              />
-            )}
-          </div>
-
-          {/* 6. User Agreement Checkbox */}
-          <label className="flex cursor-pointer items-start gap-2.5 pt-0.5 text-[11.5px] leading-snug text-[#9AB4C3]">
-            <input
-              type="checkbox"
-              checked={agreed}
-              onChange={(e) => setAgreed(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[#0075FF]"
-            />
-            <span>
-              I confirm that I have read and fully agree with{" "}
-              <span className="text-[#CFE2EC] underline underline-offset-2">
-                Conditions of the 1WIN TZ website User Agreement
-              </span>
-            </span>
-          </label>
-
-          {error && (
-            <div className="rounded-xl border border-[#FF3B6B]/40 bg-[#FF3B6B]/10 px-3 py-2 text-xs font-semibold text-[#FF7A9A]">
-              {error}
+            <div className="flex items-center gap-1" title="Password strength">
+              {[1, 2, 3].map((dot) => (
+                <span
+                  key={dot}
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full transition",
+                    strengthScore >= dot
+                      ? strengthScore === 3
+                        ? "bg-[#1ED760]"
+                        : strengthScore === 2
+                        ? "bg-[#0075FF]"
+                        : "bg-amber-400"
+                      : "bg-white/20"
+                  )}
+                />
+              ))}
             </div>
-          )}
+          </div>
+        </div>
 
-          {/* 7. Full-width Royal Blue Register CTA */}
+        {/* 5. Add promocode toggle */}
+        <div>
           <button
-            type="submit"
-            disabled={submitting || !agreed}
-            className="w-full rounded-xl bg-[#0075FF] py-3 text-sm font-black text-white shadow-[0_6px_22px_rgba(0,117,255,0.45)] transition hover:bg-[#1A88FF] active:scale-[0.99] disabled:opacity-50"
+            type="button"
+            onClick={() => setShowPromo((v) => !v)}
+            className="text-[13px] font-semibold text-[#2F80ED] transition hover:text-[#60AFFF]"
           >
-            {submitting ? "Creating account..." : "Register"}
+            {showPromo ? "Hide promocode" : "+ Add promocode"}
           </button>
-        </form>
 
-      {/* 8. Footer Login Switcher */}
-      <p className="pt-1 text-center text-xs text-[#9AB4C3]">
-        Already have an account?{" "}
+          {showPromo && (
+            <input
+              type="text"
+              autoCapitalize="characters"
+              value={promoCode}
+              onChange={(e) => setPromoCode(e.target.value)}
+              placeholder="Enter promocode (optional)"
+              className="mt-2 h-[48px] w-full rounded-xl border border-[#243E4F] bg-[#0A1E2B] px-3.5 text-[15px] font-medium text-white placeholder-[#7F98A8] outline-none focus:border-[#0075FF]"
+            />
+          )}
+        </div>
+
+        {/* 6. User Agreement Checkbox */}
+        <label className="flex cursor-pointer items-start gap-2.5 pt-0.5 text-[12px] leading-snug text-[#9AB4C3]">
+          <input
+            type="checkbox"
+            checked={agreed}
+            onChange={(e) => setAgreed(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[#0075FF]"
+          />
+          <span>
+            I confirm that I have read and fully agree with{" "}
+            <span className="text-[#CFE2EC] underline underline-offset-2">
+              Conditions of the 1WIN website User Agreement
+            </span>
+          </span>
+        </label>
+
+        {error && (
+          <div className="rounded-xl border border-[#FF3B6B]/40 bg-[#FF3B6B]/10 px-3.5 py-2.5 text-xs font-semibold text-[#FF7A9A]">
+            {error}
+          </div>
+        )}
+
+        {/* 7. Full-width Royal Blue Register CTA */}
+        <button
+          type="submit"
+          disabled={submitting || !agreed}
+          className="h-[50px] w-full rounded-xl bg-[#0075FF] text-[15px] font-bold text-white transition hover:bg-[#1A88FF] active:scale-[0.99] disabled:opacity-50"
+        >
+          {submitting ? "Creating account..." : "Register"}
+        </button>
+      </form>
+
+      {/* 8. Centered Footer Login Switcher */}
+      <div className="pt-2 text-center text-[13.5px] text-[#9AB4C3]">
+        <p>Already have an account?</p>
         {onSwitchToLogin ? (
           <button
             type="button"
             onClick={onSwitchToLogin}
-            className="font-extrabold text-[#2D93FF] hover:text-[#60AFFF]"
+            className="mt-1 text-[14px] font-bold text-[#2F80ED] transition hover:text-[#60AFFF]"
           >
-            Login
+            Log in
           </button>
         ) : (
-          <a href="/auth/login" className="font-extrabold text-[#2D93FF] hover:text-[#60AFFF]">
-            Login
+          <a
+            href="/auth/login"
+            className="mt-1 inline-block text-[14px] font-bold text-[#2F80ED] transition hover:text-[#60AFFF]"
+          >
+            Log in
           </a>
         )}
-      </p>
+      </div>
+
+      <SlidePuzzleModal
+        open={puzzleOpen}
+        onClose={() => setPuzzleOpen(false)}
+        onVerified={executeRegisterAfterPuzzle}
+      />
+
+      {postPuzzleLoading && <PageLoadingScreen />}
     </div>
   );
 }

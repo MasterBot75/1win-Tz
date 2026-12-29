@@ -318,3 +318,224 @@ export function MobileMoneyLogo({
     </svg>
   );
 }
+
+/**
+ * Transparent-background brand marks designed to sit directly inside dark petrol-blue
+ * Deposit method cards (matching the 1win Fiat Deposit sheet).
+ */
+export function MobileMoneyCardLogo({
+  network,
+  className,
+}: {
+  network: SnippeMobileNetwork;
+  className?: string;
+}) {
+  // Vodacom M-Pesa Tanzania
+  if (network === "mpesa") {
+    return (
+      <svg
+        viewBox="0 0 132 36"
+        className={cn("h-8 w-auto shrink-0", className)}
+        aria-label="Vodacom M-Pesa"
+      >
+        {/* Red Vodacom speech-mark circle */}
+        <circle cx="17" cy="18" r="14" fill="#E60000" />
+        <circle cx="17" cy="18" r="7.5" fill="#123142" />
+        <path
+          d="M19.5 7.5 C23.5 9.5 25 14 23.5 18.5 C22 22.5 18 24.5 14 24.5"
+          stroke="#E60000"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          fill="none"
+        />
+        {/* Vertical divider */}
+        <line x1="39" y1="6" x2="39" y2="30" stroke="#7A2228" strokeWidth="1.2" />
+        {/* M-Pesa phone & wordmark */}
+        <rect x="52" y="4" width="12" height="19" rx="2.5" fill="#E60000" />
+        <rect x="54.2" y="6.8" width="7.6" height="10.2" rx="1" fill="#123142" />
+        <path d="M51 14 L67 10 L65 15 L52 17 Z" fill="#1ED760" />
+        <text
+          x="58"
+          y="32"
+          textAnchor="middle"
+          fill="#E60000"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="9.5"
+          letterSpacing="-0.02em"
+        >
+          m-pesa
+        </text>
+      </svg>
+    );
+  }
+
+  // Mixx by Yas (Tanzania)
+  if (network === "mixx_by_yas") {
+    return (
+      <svg
+        viewBox="0 0 110 36"
+        className={cn("h-8 w-auto shrink-0", className)}
+        aria-label="Mixx by Yas"
+      >
+        <ellipse cx="44" cy="18" rx="34" ry="15" fill="#003893" />
+        <text
+          x="42"
+          y="23"
+          textAnchor="middle"
+          fill="#FFD100"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontStyle="italic"
+          fontSize="16"
+          letterSpacing="-0.03em"
+        >
+          Mixx
+        </text>
+        <circle cx="71" cy="25" r="7.5" fill="#FFD100" />
+        <text
+          x="71"
+          y="27.2"
+          textAnchor="middle"
+          fill="#002D72"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="5.4"
+        >
+          Yas
+        </text>
+      </svg>
+    );
+  }
+
+  // Airtel (TZ / KE / UG)
+  if (
+    network === "airtel_money" ||
+    network === "airtel_money_ke" ||
+    network === "airtel_money_ug"
+  ) {
+    return (
+      <svg
+        viewBox="0 0 120 36"
+        className={cn("h-8 w-auto shrink-0", className)}
+        aria-label="Airtel"
+      >
+        <path
+          d="M12 24 C8 13, 24 4, 29 14 C32 21, 19 25, 16 19 C14.5 15.8, 21.5 13, 23 16.5"
+          stroke="#E40000"
+          strokeWidth="3.6"
+          strokeLinecap="round"
+          fill="none"
+        />
+        <text
+          x="36"
+          y="25"
+          fill="#E40000"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="21"
+          letterSpacing="-0.03em"
+        >
+          airtel
+        </text>
+      </svg>
+    );
+  }
+
+  // HaloPesa (Tanzania)
+  if (network === "halopesa") {
+    return (
+      <svg
+        viewBox="0 0 144 36"
+        className={cn("h-8 w-auto shrink-0", className)}
+        aria-label="HaloPesa"
+      >
+        <text
+          x="2"
+          y="25"
+          fill="#F9841A"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="22"
+          letterSpacing="-0.04em"
+        >
+          hal
+        </text>
+        <circle cx="48" cy="18.5" r="8.5" stroke="#F9841A" strokeWidth="3" fill="none" />
+        <circle cx="48" cy="18.5" r="3" fill="#F9841A" />
+        <rect x="60" y="9" width="66" height="19" rx="3" fill="#F9841A" />
+        <text
+          x="93"
+          y="24"
+          textAnchor="middle"
+          fill="#123142"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="19"
+          letterSpacing="-0.03em"
+        >
+          pesa
+        </text>
+      </svg>
+    );
+  }
+
+  // Safaricom M-Pesa Kenya
+  if (network === "mpesa_ke") {
+    return (
+      <svg
+        viewBox="0 0 132 36"
+        className={cn("h-8 w-auto shrink-0", className)}
+        aria-label="Safaricom M-Pesa"
+      >
+        <rect x="4" y="5" width="16" height="25" rx="3" fill="#16A34A" />
+        <rect x="7" y="9" width="10" height="13" rx="1.2" fill="#123142" />
+        <path d="M2 18 L24 13 L22 18 L3 21 Z" fill="#E60000" />
+        <text
+          x="30"
+          y="24"
+          fill="#22C55E"
+          fontFamily="Inter, system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="18"
+          letterSpacing="-0.03em"
+        >
+          M-PESA
+        </text>
+      </svg>
+    );
+  }
+
+  // MTN MoMo Uganda
+  return (
+    <svg
+      viewBox="0 0 120 36"
+      className={cn("h-8 w-auto shrink-0", className)}
+      aria-label="MTN MoMo"
+    >
+      <rect x="2" y="5" width="44" height="26" rx="13" fill="#FFCC00" />
+      <text
+        x="24"
+        y="22.5"
+        textAnchor="middle"
+        fill="#004F71"
+        fontFamily="Inter, system-ui, sans-serif"
+        fontWeight="900"
+        fontSize="12"
+      >
+        MTN
+      </text>
+      <text
+        x="54"
+        y="24"
+        fill="#FFCC00"
+        fontFamily="Inter, system-ui, sans-serif"
+        fontWeight="900"
+        fontSize="17"
+        letterSpacing="-0.02em"
+      >
+        MoMo
+      </text>
+    </svg>
+  );
+}

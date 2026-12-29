@@ -8,14 +8,21 @@ import { cn } from "@/lib/utils";
 interface BrandLogoProps {
   variant?: "horizontal-dark" | "horizontal-light" | "compact" | "icon";
   country?: "TZ" | "KE" | "UG";
+  hideFlag?: boolean;
   className?: string;
 }
 
 /**
- * Original 1WIN brand wordmark dynamically paired with the logged-in user's
- * East Africa national flag (Kenya for KE, Uganda for UG, Tanzania default).
+ * 1win brand logo using the user-provided transparent PNG wordmark,
+ * dynamically paired with the logged-in user's East Africa national flag
+ * (Kenya for KE, Uganda for UG, Tanzania default) unless hideFlag is set.
  */
-export function BrandLogo({ variant = "horizontal-dark", country, className }: BrandLogoProps) {
+export function BrandLogo({
+  variant = "horizontal-dark",
+  country,
+  hideFlag = false,
+  className,
+}: BrandLogoProps) {
   const auth = useOptionalAuth();
   const userCountry = auth?.user?.profile?.countryCode;
   const activeCountry: "TZ" | "KE" | "UG" =
@@ -24,12 +31,16 @@ export function BrandLogo({ variant = "horizontal-dark", country, className }: B
       ? userCountry
       : "TZ");
 
-  if (variant === "icon") {
+  if (variant === "icon" || hideFlag) {
     return (
       <img
-        src="/brand/app-icon.svg?v=tzflag2"
-        alt="1WIN"
-        className={cn("h-9 w-9 select-none", className)}
+        src="/brand/1win-logo.png"
+        alt="1win"
+        className={cn(
+          "w-auto object-contain select-none",
+          variant === "compact" ? "h-7" : variant === "icon" ? "h-7" : "h-9",
+          className
+        )}
       />
     );
   }
@@ -45,41 +56,11 @@ export function BrandLogo({ variant = "horizontal-dark", country, className }: B
         className
       )}
     >
-      {/* Bold Chunky 3D Forward-Italic 1win Wordmark */}
-      <svg
-        viewBox="0 0 118 42"
-        className="h-full w-auto"
-        fill="none"
-        aria-label="1WIN"
-      >
-        <defs>
-          <filter id="brand-3d-shadow" x="-8%" y="-8%" width="120%" height="125%">
-            <feDropShadow
-              dx="2"
-              dy="2.5"
-              stdDeviation="0"
-              floodColor={isLight ? "#CBD5E1" : "#000000"}
-              floodOpacity="0.85"
-            />
-          </filter>
-        </defs>
-        <text
-          x="3"
-          y="33"
-          fill={isLight ? "#0B1220" : "#FFFFFF"}
-          stroke={isLight ? "#0B1220" : "#040A10"}
-          strokeWidth={isLight ? "0.8" : "2.4"}
-          paintOrder="stroke fill"
-          fontFamily="Inter, 'Segoe UI', Arial, sans-serif"
-          fontWeight="900"
-          fontStyle="italic"
-          fontSize="37"
-          letterSpacing="-2"
-          filter="url(#brand-3d-shadow)"
-        >
-          1win
-        </text>
-      </svg>
+      <img
+        src="/brand/1win-logo.png"
+        alt="1win"
+        className="h-full w-auto object-contain"
+      />
 
       {/* Dynamic Registered User National Flag (TZ / KE / UG) */}
       <EastAfricaFlagSvg

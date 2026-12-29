@@ -18,6 +18,12 @@ export const affiliates = pgTable(
     userId: bigint("user_id", { mode: "number" })
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    parentAffiliateId: bigint("parent_affiliate_id", { mode: "number" }),
+    partnerTier: text("partner_tier").notNull().default("master"), // master | sub_partner
+    applicationId: text("application_id"),
+    contactName: text("contact_name"),
+    contactPhone: text("contact_phone"),
+    platformInfo: text("platform_info"),
     affiliateCode: text("affiliate_code").notNull(),
     companyName: text("company_name").notNull(),
     websiteUrl: text("website_url"),
@@ -29,7 +35,14 @@ export const affiliates = pgTable(
     cpaMinDepositTzs: numeric("cpa_min_deposit_tzs", { precision: 18, scale: 2 })
       .notNull()
       .default("10000.00"),
-    status: text("status").notNull().default("active"), // active | pending | suspended
+    status: text("status").notNull().default("pending"), // pending | under_review | approved | active | rejected | suspended
+    reviewNotes: text("review_notes"),
+    rejectionReason: text("rejection_reason"),
+    reviewedByUserId: bigint("reviewed_by_user_id", { mode: "number" }).references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    activatedAt: timestamp("activated_at", { withTimezone: true }),
     payoutMethod: text("payout_method").notNull().default("mpesa"),
     payoutAccount: text("payout_account"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -52,6 +65,9 @@ export const affiliateLinks = pgTable(
     campaignName: text("campaign_name").notNull(),
     targetPath: text("target_path").notNull().default("/"),
     promoCode: text("promo_code"),
+    campaignCode: text("campaign_code"),
+    status: text("status").notNull().default("active"), // active | disabled
+    disabledReason: text("disabled_reason"),
     clicksCount: integer("clicks_count").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

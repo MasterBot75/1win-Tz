@@ -5,8 +5,22 @@ import { AuthModal } from "@/components/modals/AuthModal";
 import { ProfileModal } from "@/components/modals/ProfileModal";
 import { DepositModal } from "@/components/modals/DepositModal";
 import { WithdrawModal } from "@/components/modals/WithdrawModal";
+import { TransactionHistoryModal } from "@/components/modals/TransactionHistoryModal";
+import { BonusCodeModal } from "@/components/modals/BonusCodeModal";
+import { NotificationsModal } from "@/components/modals/NotificationsModal";
+import { SupportChatModal } from "@/components/modals/SupportChatModal";
 
-type ActiveModal = null | "login" | "register" | "profile" | "deposit" | "withdraw";
+type ActiveModal =
+  | null
+  | "login"
+  | "register"
+  | "profile"
+  | "deposit"
+  | "withdraw"
+  | "transactions"
+  | "bonus_code"
+  | "notifications"
+  | "support";
 
 interface ModalContextValue {
   activeModal: ActiveModal;
@@ -14,6 +28,10 @@ interface ModalContextValue {
   openProfileModal: () => void;
   openDepositModal: () => void;
   openWithdrawModal: () => void;
+  openTransactionsModal: () => void;
+  openBonusCodeModal: () => void;
+  openNotificationsModal: () => void;
+  openSupportModal: () => void;
   closeModals: () => void;
 }
 
@@ -38,6 +56,22 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
     setActiveModal("withdraw");
   }, []);
 
+  const openTransactionsModal = useCallback(() => {
+    setActiveModal("transactions");
+  }, []);
+
+  const openBonusCodeModal = useCallback(() => {
+    setActiveModal("bonus_code");
+  }, []);
+
+  const openNotificationsModal = useCallback(() => {
+    setActiveModal("notifications");
+  }, []);
+
+  const openSupportModal = useCallback(() => {
+    setActiveModal("support");
+  }, []);
+
   const closeModals = useCallback(() => {
     setActiveModal(null);
   }, []);
@@ -50,6 +84,10 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
         openProfileModal,
         openDepositModal,
         openWithdrawModal,
+        openTransactionsModal,
+        openBonusCodeModal,
+        openNotificationsModal,
+        openSupportModal,
         closeModals,
       }}
     >
@@ -63,6 +101,20 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
       <ProfileModal open={activeModal === "profile"} onClose={closeModals} />
       <DepositModal open={activeModal === "deposit"} onClose={closeModals} />
       <WithdrawModal open={activeModal === "withdraw"} onClose={closeModals} />
+      <TransactionHistoryModal
+        open={activeModal === "transactions"}
+        onClose={closeModals}
+      />
+      <BonusCodeModal
+        open={activeModal === "bonus_code"}
+        onBack={() => setActiveModal("profile")}
+        onClose={closeModals}
+      />
+      <NotificationsModal
+        open={activeModal === "notifications"}
+        onClose={closeModals}
+      />
+      <SupportChatModal open={activeModal === "support"} onClose={closeModals} />
     </ModalContext.Provider>
   );
 }

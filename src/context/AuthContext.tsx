@@ -28,7 +28,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     try {
-      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      const res = await fetch("/api/auth/me", {
+        cache: "no-store",
+        credentials: "include",
+      });
       if (res.ok) {
         const data = await res.json();
         setUser(data.user ?? null);
@@ -43,6 +46,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const refParam = sp.get("ref");
+      const promoParam = sp.get("promo");
+      if (refParam) window.sessionStorage.setItem("1wintz_ref", refParam.trim());
+      if (promoParam) window.sessionStorage.setItem("1wintz_promo", promoParam.trim().toUpperCase());
+    }
     void refreshUser();
   }, [refreshUser]);
 

@@ -8,6 +8,7 @@ import { PromoCarousel } from "./PromoCarousel";
 import { MatchCard } from "./MatchCard";
 import { useLiveOddsStream } from "./useLiveOddsStream";
 import { GameArtwork } from "@/components/casino/GameArtwork";
+import { getGameImagePath } from "@/components/casino/gameImages";
 
 interface HomepageFeedProps {
   initialMatches: MatchDTO[];
@@ -24,36 +25,44 @@ function PortraitGameCard({
   demoPlayers: number;
 }) {
   const shortTitle = game.title.replace(" (Demo)", "").toUpperCase();
+  const coverImage = getGameImagePath(game.slug);
+
   return (
     <Link
       href={`/casino?launch=${game.slug}`}
-      className="group flex w-[132px] shrink-0 flex-col sm:w-[152px]"
+      className="group flex w-[calc((100%-16px)/3)] min-w-[104px] shrink-0 flex-col sm:w-[152px]"
     >
-      <div
-        className={`relative flex h-[176px] flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-b ${game.thumbnailGradient} p-2.5 shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:-translate-y-1 group-hover:ring-[#0075FF] sm:h-[200px]`}
-      >
-        {/* Top Dark Frosted Label Pill ("1WIN TZ GAMES") */}
-        <div className="flex justify-center">
-          <span className="rounded-full bg-[#081922]/75 px-2.5 py-0.5 text-[8.5px] font-black tracking-wider text-white/95 uppercase backdrop-blur-xs">
-            1WIN TZ GAMES
-          </span>
+      {coverImage ? (
+        <div className="relative aspect-[3/4.1] w-full overflow-hidden rounded-2xl bg-[#102A39] ring-1 ring-white/10 transition duration-200 group-hover:-translate-y-1 group-hover:ring-[#0075FF]">
+          <img
+            src={coverImage}
+            alt={game.title}
+            loading="lazy"
+            className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+          />
         </div>
-
-        {/* Bold Centered Game Title (Exact Screenshot 1 Typography) */}
-        <h3 className="mt-1.5 text-center text-[15px] leading-[1.05] font-black tracking-tight text-white drop-shadow-md sm:text-base">
-          {shortTitle}
-        </h3>
-
-        {/* Center/Bottom Artwork */}
-        <div className="mt-auto h-24 w-full transition duration-300 group-hover:scale-105 sm:h-28">
-          <GameArtwork slug={game.slug} accentColor={game.accentColor} />
+      ) : (
+        <div
+          className={`relative flex aspect-[3/4.1] w-full flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-b ${game.thumbnailGradient} p-2 ring-1 ring-white/10 transition duration-200 group-hover:-translate-y-1 group-hover:ring-[#0075FF] sm:p-2.5`}
+        >
+          <div className="flex justify-center">
+            <span className="rounded-full bg-[#081922]/70 px-2 py-0.5 text-[7.5px] font-bold tracking-wider text-white/95 uppercase backdrop-blur-xs sm:px-2.5 sm:text-[8.5px]">
+              1WIN GAMES
+            </span>
+          </div>
+          <h3 className="mt-1 text-center text-[13px] leading-[1.02] font-bold tracking-tight text-white drop-shadow-md sm:mt-1.5 sm:text-base">
+            {shortTitle}
+          </h3>
+          <div className="mt-auto h-[84px] w-full transition duration-300 group-hover:scale-105 sm:h-28">
+            <GameArtwork slug={game.slug} accentColor={game.accentColor} />
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Live Playing Demo Counter Beneath Card (Exact Screenshot 1 detail!) */}
-      <div className="mt-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-semibold text-[#C9DDE8]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#1ED760]" />
-        <span className="font-bold text-white tabular-nums">{demoPlayers.toLocaleString()}</span>
+      {/* Live Playing Counter Beneath Card */}
+      <div className="mt-1.5 flex items-center gap-1 px-0.5 text-[11px] font-medium text-[#C9DDE8] sm:gap-1.5">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1ED760]" />
+        <span className="font-semibold text-white tabular-nums">{demoPlayers.toLocaleString()}</span>
         <span className="truncate text-[#8EA8B8]">playing</span>
       </div>
     </Link>
@@ -100,6 +109,67 @@ export function HomepageFeed({
     [allGames, featuredGames]
   );
 
+  // Order "Continue playing" matching reference: Mines Classic, Lucky Jet, Rocket Queen, Crash, Mines, Crypto Mines, Coinflip, Keno, Plinko
+  const continueRowGames = useMemo(() => {
+    const priority = [
+      "1wintz-mines-classic",
+      "1wintz-jet-xpress",
+      "1wintz-rocket-boost",
+      "1wintz-crash",
+      "1wintz-mines",
+      "1wintz-crypto-mines",
+      "1wintz-coinflip",
+      "1wintz-keno",
+      "1wintz-plinko",
+      "1wintz-tower",
+      "1wintz-dice",
+    ];
+    const bySlug = new Map(playableGames.map((g) => [g.slug, g]));
+    const ordered: CasinoGameDTO[] = [];
+    for (const s of priority) {
+      const hit = bySlug.get(s);
+      if (hit) ordered.push(hit);
+    }
+    for (const g of playableGames) {
+      if (!ordered.some((o) => o.id === g.id)) ordered.push(g);
+    }
+    return ordered.slice(0, 9);
+  }, [playableGames]);
+
+  // Order "1win games" starting with Lucky Jet, Crash, Rocket Queen, Speed N Cash, Rocket X...
+  const oneWinRowGames = useMemo(() => {
+    const priority = [
+      "1wintz-jet-xpress",
+      "1wintz-crash",
+      "1wintz-rocket-boost",
+      "1wintz-speed-n-cash",
+      "1wintz-rocket-x",
+      "1wintz-plinko",
+      "1wintz-tower",
+      "1wintz-dice",
+      "1wintz-coinflip",
+      "1wintz-limbo",
+      "1wintz-penalty",
+      "1wintz-lucky-road",
+      "1wintz-crypto-merge",
+      "1wintz-instant-double",
+      "1wintz-cash-girls",
+      "1wintz-poker",
+      "1wintz-blackjack",
+      "1wintz-hilo",
+    ];
+    const bySlug = new Map(playableGames.map((g) => [g.slug, g]));
+    const ordered: CasinoGameDTO[] = [];
+    for (const s of priority) {
+      const hit = bySlug.get(s);
+      if (hit) ordered.push(hit);
+    }
+    for (const g of playableGames) {
+      if (!ordered.some((o) => o.id === g.id)) ordered.push(g);
+    }
+    return ordered;
+  }, [playableGames]);
+
   const scrollRow = (ref: React.RefObject<HTMLDivElement | null>, dir: -1 | 1) => {
     ref.current?.scrollBy({ left: dir * 320, behavior: "smooth" });
   };
@@ -141,9 +211,9 @@ export function HomepageFeed({
 
         <div
           ref={continueRef}
-          className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1"
+          className="no-scrollbar flex gap-2 overflow-x-auto pb-1 sm:gap-2.5"
         >
-          {playableGames.slice(0, 6).map((game, idx) => (
+          {continueRowGames.map((game, idx) => (
             <PortraitGameCard
               key={game.id}
               game={game}
@@ -185,13 +255,13 @@ export function HomepageFeed({
 
         <div
           ref={demoGamesRef}
-          className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1"
+          className="no-scrollbar flex gap-2 overflow-x-auto pb-1 sm:gap-2.5"
         >
-          {[...playableGames].reverse().map((game) => (
+          {oneWinRowGames.map((game, idx) => (
             <PortraitGameCard
-              key={`rev-${game.id}`}
+              key={`row2-${game.id}`}
               game={game}
-              demoPlayers={game.playCount}
+              demoPlayers={game.playCount || 42 + idx * 29}
             />
           ))}
         </div>

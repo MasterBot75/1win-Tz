@@ -18,6 +18,15 @@ export async function POST(req: Request) {
 
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  if (user.isPartnerDemo) {
+    return NextResponse.json(
+      {
+        error: "Deposits are temporarily unavailable for this account. Please contact 24/7 support.",
+        code: "DEPOSIT_UNAVAILABLE",
+      },
+      { status: 403 }
+    );
+  }
   if (!isDemoEmail(user.email)) {
     return NextResponse.json(
       { error: "Demo top-up is only available for demo email accounts. Please use Deposit." },

@@ -37,6 +37,15 @@ export async function POST(req: Request) {
   if (!user) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
+  if (user.isPartnerDemo) {
+    return NextResponse.json(
+      {
+        error: "Deposits are temporarily unavailable for this account. Please contact 24/7 support.",
+        code: "DEPOSIT_UNAVAILABLE",
+      },
+      { status: 403 }
+    );
+  }
 
   const rl = checkRateLimit(`snippe_dep:${user.id}`, 8, 5 * 60 * 1000);
   if (!rl.allowed) {
@@ -46,10 +55,11 @@ export async function POST(req: Request) {
     );
   }
 
+  const activeCurrency = (user.wallet.currency || "TZS").toUpperCase();
   const registeredCountry =
-    user.profile.countryCode === "KE"
+    activeCurrency === "KES"
       ? "KE"
-      : user.profile.countryCode === "UG"
+      : activeCurrency === "UGX"
       ? "UG"
       : "TZ";
   const countryName =

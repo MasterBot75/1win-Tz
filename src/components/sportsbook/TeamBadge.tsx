@@ -4,12 +4,13 @@ import type { TeamDTO } from "@/types/sportsbook";
 
 interface TeamBadgeProps {
   team: TeamDTO;
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
   className?: string;
 }
 
 export function TeamBadge({ team, size = "sm", className }: TeamBadgeProps) {
   const sizes = {
+    xs: "h-4.5 w-4.5 text-[8px]",
     sm: "h-6 w-6 text-[9px]",
     md: "h-8 w-8 text-[10px]",
     lg: "h-12 w-12 text-xs",

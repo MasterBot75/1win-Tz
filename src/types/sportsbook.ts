@@ -109,6 +109,11 @@ export interface BetSlipItem {
   initialOdds: number;
   isLive: boolean;
   status: SelectionStatus;
+  kickoffAt?: string;
+  sportName?: string;
+  countryName?: string;
+  homeTeamName?: string;
+  awayTeamName?: string;
 }
 
 export interface AuthUserDTO {
@@ -134,7 +139,12 @@ export interface AuthUserDTO {
     balance: number;
     walletType: "demo" | "real";
   };
+  wallets?: Array<{
+    currency: "TZS" | "KES" | "UGX";
+    balance: number;
+  }>;
   isDemoAccount?: boolean;
+  isPartnerDemo?: boolean;
 }
 
 export interface CasinoGameDTO {

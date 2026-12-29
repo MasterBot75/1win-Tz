@@ -28,6 +28,10 @@ export interface SubPageAnalyticsPoint {
   clicks: number;
   registrations: number;
   firstDeposits: number;
+  numberOfDeposits?: number;
+  repeatedDeposits?: number;
+  numberOfBets?: number;
+  ngrTzs?: number;
   incomeTzs: number;
   depositAmountTzs: number;
 }
@@ -52,9 +56,13 @@ export interface SubPageDashboardData {
     totalRegistrations: number;
     totalFtds: number;
     qualifiedCpas: number;
+    totalStakes?: number;
+    totalPayouts?: number;
     totalNgr: number;
     totalDepositAmount?: number;
     numberOfDeposits?: number;
+    repeatedDeposits?: number;
+    numberOfBets?: number;
     avgIncomePerPlayer?: number;
     click2RegPct?: number;
     reg2DepPct?: number;
@@ -368,16 +376,26 @@ export function PartnerStatisticsView({ dash }: { dash: SubPageDashboardData }) 
     return `${first[2]}/${first[1]}/${first[0].slice(2)} - ${last[2]}/${last[1]}/${last[0].slice(2)}`;
   }, [series]);
 
-  const totalStakesTzs = dash.referrals.reduce((s, r) => s + r.totalStakes, 0);
   const totalDiffTzs = dash.stats.totalNgr;
-  const totalNetWinTzs = Math.max(0, totalStakesTzs - totalDiffTzs);
-  const totalNetLossTzs = totalStakesTzs;
-  const totalRepeated = Math.max(0, (dash.stats.numberOfDeposits ?? dash.stats.totalFtds) - dash.stats.totalFtds);
+  // Exact house NGR = stakes - payouts. Positive NGR => player net loss; negative NGR => player net win.
+  const totalNetWinTzs = totalDiffTzs < 0 ? Math.abs(totalDiffTzs) : 0;
+  const totalNetLossTzs = totalDiffTzs > 0 ? totalDiffTzs : 0;
+  const totalDepositsCount = dash.stats.numberOfDeposits ?? dash.stats.totalFtds;
+  const totalRepeated =
+    dash.stats.repeatedDeposits ?? Math.max(0, totalDepositsCount - dash.stats.totalFtds);
+  const totalBetsCount = dash.stats.numberOfBets ?? 0;
 
   const periodClicks = series.reduce((s, p) => s + p.clicks, 0);
   const periodRegs = series.reduce((s, p) => s + p.registrations, 0);
   const periodFtds = series.reduce((s, p) => s + p.firstDeposits, 0);
+  const periodDepositsCount = series.reduce((s, p) => s + (p.numberOfDeposits ?? p.firstDeposits), 0);
+  const periodRepeated = series.reduce(
+    (s, p) => s + (p.repeatedDeposits ?? Math.max(0, (p.numberOfDeposits ?? p.firstDeposits) - p.firstDeposits)),
+    0
+  );
+  const periodBets = series.reduce((s, p) => s + (p.numberOfBets ?? 0), 0);
   const periodDepTzs = series.reduce((s, p) => s + p.depositAmountTzs, 0);
+  const periodNgrTzs = series.reduce((s, p) => s + (p.ngrTzs ?? 0), 0);
   const periodIncTzs = series.reduce((s, p) => s + p.incomeTzs, 0);
 
   function exportCsv() {
@@ -387,7 +405,10 @@ export function PartnerStatisticsView({ dash }: { dash: SubPageDashboardData }) 
       "Registrations",
       "First deposits",
       "Number of deposits",
+      "Repeated deposits",
       "Deposit amount (USD)",
+      "Number of bets",
+      "Total difference (USD)",
       "Income (USD)",
     ];
     const rows = series.map((r) => [
@@ -395,8 +416,11 @@ export function PartnerStatisticsView({ dash }: { dash: SubPageDashboardData }) 
       r.clicks,
       r.registrations,
       r.firstDeposits,
-      r.firstDeposits,
+      r.numberOfDeposits ?? r.firstDeposits,
+      r.repeatedDeposits ?? 0,
       (r.depositAmountTzs / rate).toFixed(2),
+      r.numberOfBets ?? 0,
+      ((r.ngrTzs ?? 0) / rate).toFixed(2),
       (r.incomeTzs / rate).toFixed(2),
     ]);
     const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
@@ -556,52 +580,57 @@ export function PartnerStatisticsView({ dash }: { dash: SubPageDashboardData }) 
               <td className="px-3 py-3.5">{dash.stats.totalClicks.toLocaleString()}</td>
               <td className="px-3 py-3.5">{dash.stats.totalRegistrations.toLocaleString()}</td>
               <td className="px-3 py-3.5">{dash.stats.totalFtds.toLocaleString()}</td>
-              <td className="px-3 py-3.5">{(dash.stats.numberOfDeposits ?? dash.stats.totalFtds).toLocaleString()}</td>
+              <td className="px-3 py-3.5">{totalDepositsCount.toLocaleString()}</td>
               <td className="px-3 py-3.5">{fmtUsd(dash.stats.totalDepositAmount ?? 0, rate, false)}</td>
               <td className="px-3 py-3.5">{totalRepeated.toLocaleString()}</td>
-              <td className="px-3 py-3.5">{dash.commissions.length.toLocaleString()}</td>
+              <td className="px-3 py-3.5">{totalBetsCount.toLocaleString()}</td>
               <td className="px-3 py-3.5">{fmtUsd(totalNetWinTzs, rate, false)}</td>
               <td className="px-3 py-3.5">{fmtUsd(totalNetLossTzs, rate, false)}</td>
-              <td className="px-3 py-3.5">{fmtUsd(totalDiffTzs, rate, false)}</td>
-              <td className="px-3 py-3.5">{fmtUsd(dash.stats.totalEarned, rate, true)}</td>
-              <td className="px-3 py-3.5">$0</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(totalDiffTzs, rate, false)}</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(dash.stats.totalEarned, rate, true)}</td>
+              <td className="px-3.5 py-3.5">$0</td>
             </tr>
 
             {/* Period summary row */}
             <tr className="bg-white/[0.01] font-bold text-white">
               <td className="px-3.5 py-3.5">Period</td>
-              <td className="px-3 py-3.5">{periodClicks.toLocaleString()}</td>
-              <td className="px-3 py-3.5">{periodRegs.toLocaleString()}</td>
-              <td className="px-3 py-3.5">{periodFtds.toLocaleString()}</td>
-              <td className="px-3 py-3.5">{periodFtds.toLocaleString()}</td>
-              <td className="px-3 py-3.5">{fmtUsd(periodDepTzs, rate, false)}</td>
-              <td className="px-3 py-3.5">0</td>
-              <td className="px-3 py-3.5">{dash.commissions.length}</td>
-              <td className="px-3 py-3.5">$0.00</td>
-              <td className="px-3 py-3.5">{fmtUsd(periodIncTzs * 2, rate, false)}</td>
-              <td className="px-3 py-3.5">{fmtUsd(periodIncTzs * 2, rate, false)}</td>
-              <td className="px-3 py-3.5">{fmtUsd(periodIncTzs, rate, false)}</td>
-              <td className="px-3 py-3.5">$0</td>
+              <td className="px-3.5 py-3.5">{periodClicks.toLocaleString()}</td>
+              <td className="px-3.5 py-3.5">{periodRegs.toLocaleString()}</td>
+              <td className="px-3.5 py-3.5">{periodFtds.toLocaleString()}</td>
+              <td className="px-3.5 py-3.5">{periodDepositsCount.toLocaleString()}</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(periodDepTzs, rate, false)}</td>
+              <td className="px-3.5 py-3.5">{periodRepeated.toLocaleString()}</td>
+              <td className="px-3.5 py-3.5">{periodBets.toLocaleString()}</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(periodNgrTzs < 0 ? Math.abs(periodNgrTzs) : 0, rate, false)}</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(periodNgrTzs > 0 ? periodNgrTzs : 0, rate, false)}</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(periodNgrTzs, rate, false)}</td>
+              <td className="px-3.5 py-3.5">{fmtUsd(periodIncTzs, rate, false)}</td>
+              <td className="px-3.5 py-3.5">$0</td>
             </tr>
 
             {/* Daily rows */}
-            {series.map((row) => (
-              <tr key={row.dateKey} className="text-[#CBD5E1] hover:bg-white/[0.02]">
-                <td className="px-3.5 py-3 text-white">{fmtDateDMY(row.dateKey)}</td>
-                <td className="px-3 py-3">{row.clicks}</td>
-                <td className="px-3 py-3">{row.registrations}</td>
-                <td className="px-3 py-3">{row.firstDeposits}</td>
-                <td className="px-3 py-3">{row.firstDeposits}</td>
-                <td className="px-3 py-3">{fmtUsd(row.depositAmountTzs, rate, false)}</td>
-                <td className="px-3 py-3">0</td>
-                <td className="px-3 py-3">{row.incomeTzs !== 0 ? 1 : 0}</td>
-                <td className="px-3 py-3">$0.00</td>
-                <td className="px-3 py-3">{fmtUsd(Math.max(0, row.incomeTzs * 2), rate, false)}</td>
-                <td className="px-3 py-3">{fmtUsd(row.incomeTzs * 2, rate, false)}</td>
-                <td className="px-3 py-3 font-semibold text-white">{fmtUsd(row.incomeTzs, rate, false)}</td>
-                <td className="px-3 py-3">$0</td>
-              </tr>
-            ))}
+            {series.map((row) => {
+              const rowNgr = row.ngrTzs ?? 0;
+              const rowDeps = row.numberOfDeposits ?? row.firstDeposits;
+              const rowRepeated = row.repeatedDeposits ?? Math.max(0, rowDeps - row.firstDeposits);
+              return (
+                <tr key={row.dateKey} className="text-[#CBD5E1] hover:bg-white/[0.02]">
+                  <td className="px-3.5 py-3 text-white">{fmtDateDMY(row.dateKey)}</td>
+                  <td className="px-3.5 py-3">{row.clicks}</td>
+                  <td className="px-3.5 py-3">{row.registrations}</td>
+                  <td className="px-3.5 py-3">{row.firstDeposits}</td>
+                  <td className="px-3.5 py-3">{rowDeps}</td>
+                  <td className="px-3.5 py-3">{fmtUsd(row.depositAmountTzs, rate, false)}</td>
+                  <td className="px-3.5 py-3">{rowRepeated}</td>
+                  <td className="px-3.5 py-3">{row.numberOfBets ?? 0}</td>
+                  <td className="px-3.5 py-3">{fmtUsd(rowNgr < 0 ? Math.abs(rowNgr) : 0, rate, false)}</td>
+                  <td className="px-3.5 py-3">{fmtUsd(rowNgr > 0 ? rowNgr : 0, rate, false)}</td>
+                  <td className="px-3.5 py-3">{fmtUsd(rowNgr, rate, false)}</td>
+                  <td className="px-3.5 py-3 font-semibold text-white">{fmtUsd(row.incomeTzs, rate, false)}</td>
+                  <td className="px-3.5 py-3">$0</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -736,74 +765,76 @@ export function PartnerWithdrawalsView({
   const [page, setPage] = useState(1);
 
   return (
-    <div className="mx-auto max-w-[1380px] space-y-6">
+    <div className="mx-auto max-w-[1380px] space-y-5">
       <h1 className="text-[28px] font-bold tracking-tight text-white">Withdrawals</h1>
 
-      {/* 2-Column Top Layout Matching Screenshot 5 */}
-      <div className="grid items-start gap-5 lg:grid-cols-[1.25fr_0.75fr]">
-        {/* Left Balance & Withdraw Card */}
+      {/* 2-Column Top Layout Matching Reference Screenshot (Mobile stacked, Desktop side-by-side) */}
+      <div className="grid items-start gap-4 lg:grid-cols-[1.25fr_0.75fr]">
+        {/* Left Balance & Withdraw Through Player (Gaming) Account Card */}
         <form
           onSubmit={onSubmitPayout}
           className="space-y-4 rounded-2xl border border-white/[0.07] bg-[#12151B] p-5"
         >
           <div>
             <p className="text-xs font-medium text-[#8E96A4]">Your balance</p>
-            <p className="mt-1 text-[26px] font-bold tracking-tight text-white tabular-nums">
+            <p className="mt-1 text-[28px] font-bold tracking-tight text-white tabular-nums">
               {fmtUsd(dash.stats.availableBalance, rate, false)}
             </p>
+            {balanceUsd < 0 && (
+              <p className="mt-1.5 rounded-lg border border-white/[0.08] bg-[#1D212A] px-2.5 py-1.5 text-[11px] text-[#8E96A4]">
+                Your balance is negative because referred players won more than they lost on{" "}
+                {dash.affiliate.revshareRate}% RevShare. Withdrawals resume once your balance is above $0.00.
+              </p>
+            )}
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="relative rounded-xl border border-white/[0.07] bg-[#1D212A] px-3.5 py-2">
-              <span className="block text-[10px] text-[#8E96A4]">Gaming / Payout account</span>
-              <input
-                type="text"
-                required
-                minLength={5}
-                value={payoutAccount}
-                onChange={(e) => setPayoutAccount(e.target.value)}
-                placeholder={userEmail}
-                className="mt-0.5 w-full bg-transparent pr-6 text-xs font-semibold text-white placeholder-[#6B7280] outline-none"
-              />
-              <Info className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-[#8E96A4]" />
-            </div>
-
-            <div className="relative rounded-xl border border-white/[0.07] bg-[#1D212A] px-3.5 py-2">
-              <span className="block text-[10px] text-[#8E96A4]">Payout rail</span>
-              <select
-                value={payoutMethod}
-                onChange={(e) => setPayoutMethod(e.target.value)}
-                className="mt-0.5 w-full appearance-none bg-transparent pr-6 text-xs font-semibold text-white outline-none"
-              >
-                <option value="mpesa" className="bg-[#171B22]">M-Pesa (TZ)</option>
-                <option value="airtel_money" className="bg-[#171B22]">Airtel Money</option>
-                <option value="mixx_by_yas" className="bg-[#171B22]">Mixx by Yas (Tigo)</option>
-                <option value="halopesa" className="bg-[#171B22]">HaloPesa</option>
-                <option value="mpesa_ke" className="bg-[#171B22]">Safaricom M-Pesa (KE)</option>
-                <option value="mtn_momo_ug" className="bg-[#171B22]">MTN MoMo (UG)</option>
-                <option value="bank" className="bg-[#171B22]">USDT / Bank Transfer</option>
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3 bottom-2.5 h-3.5 w-3.5 text-[#8E96A4]" />
-            </div>
+          {/* Editable 1win Gaming (Player) Account Email */}
+          <div className="relative rounded-xl border border-white/[0.07] bg-[#1D212A] px-3.5 py-2 transition focus-within:border-[#0075FF]">
+            <label
+              htmlFor="partner-gaming-account-email"
+              className="block text-[10.5px] text-[#8E96A4]"
+            >
+              Gaming account
+            </label>
+            <input
+              id="partner-gaming-account-email"
+              type="email"
+              required
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              value={payoutAccount}
+              onChange={(e) => setPayoutAccount(e.target.value)}
+              placeholder={userEmail || "player@email.com"}
+              className="mt-0.5 w-full bg-transparent pr-7 text-[13.5px] font-medium text-white placeholder-[#6B7280] outline-none"
+            />
+            <span
+              title="Enter the email of the 1win player account to receive this withdrawal."
+              className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2 text-[#8E96A4]"
+            >
+              <Info className="h-4 w-4" />
+            </span>
           </div>
 
-          <div className="flex flex-col gap-3 sm:flex-row">
+          {/* Amount Input + Withdraw Button Inline */}
+          <div className="flex items-stretch gap-2.5">
             <input
               type="number"
               step="0.01"
-              min={minPayoutUsd}
+              min="0.01"
+              max={balanceUsd > 0 ? balanceUsd : undefined}
               required
               value={payoutUsd}
               onChange={(e) => setPayoutUsd(e.target.value)}
-              placeholder={`Withdrawal amount (min $${minPayoutUsd})`}
-              className="flex-1 rounded-xl border border-white/[0.07] bg-[#1D212A] px-4 py-3 text-xs font-semibold text-white placeholder-[#6B7280] outline-none focus:border-[#0075FF]"
+              placeholder="Withdrawal amount"
+              className="min-w-0 flex-1 rounded-xl border border-white/[0.07] bg-[#1D212A] px-4 py-3 text-sm font-medium text-white placeholder-[#6B7280] outline-none focus:border-[#0075FF]"
             />
             <button
               type="submit"
-              disabled={requestingPayout || balanceUsd < minPayoutUsd}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0A64D8] px-7 py-3 text-xs font-bold text-white transition hover:bg-[#1E88FF] disabled:opacity-45"
+              disabled={requestingPayout || balanceUsd <= 0}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0A64D8] px-5 sm:px-7 py-3 text-sm font-bold text-white transition hover:bg-[#1E88FF] disabled:opacity-45 cursor-pointer"
             >
-              <span>{requestingPayout ? "Processing..." : "Withdraw"}</span>
+              <span>{requestingPayout ? "Sending..." : "Withdraw"}</span>
               <Wallet className="h-4 w-4" />
             </button>
           </div>
@@ -819,52 +850,101 @@ export function PartnerWithdrawalsView({
             </p>
           )}
 
-          <p className="text-[11.5px] text-[#7D8593]">
-            Withdrawals are available once a week: Monday 1:00 pm – Tuesday 12:59 pm. Minimum payout is ${minPayoutUsd}. You can withdraw your entire balance.
+          <p className="text-[11.5px] leading-relaxed text-[#7D8593]">
+            Withdrawals are available once a week: Tuesday, 12:00 AM – 11:59 PM. You can withdraw your entire balance.
           </p>
         </form>
 
-        {/* Right Summary Stats Card (Exact Screenshot 5!) */}
+        {/* Right Summary Stats Card */}
         <div className="space-y-4 rounded-2xl border border-white/[0.07] bg-[#12151B] p-5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#8E96A4]">Number of withdrawals</span>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-[#CBD5E1]">Number of withdrawals</span>
             <span className="font-bold text-white tabular-nums">{dash.payouts.length}</span>
           </div>
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#8E96A4]">Total withdrawal amount</span>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-[#CBD5E1]">Total withdrawal amount</span>
             <span className="font-bold text-white tabular-nums">{fmtUsd(totalWithdrawnTzs, rate, false)}</span>
           </div>
-          <div className="flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1.5 text-[#8E96A4]">
+          <div className="flex items-center justify-between text-sm">
+            <span className="inline-flex items-center gap-1.5 text-[#CBD5E1]">
               <span>Automatic withdrawals</span>
-              <Info className="h-3.5 w-3.5" />
+              <Info className="h-4 w-4 text-[#8E96A4]" />
             </span>
             <button
               type="button"
               onClick={() => setAutoWithdraw((v) => !v)}
               aria-label="Toggle automatic withdrawals"
               className={cn(
-                "flex h-5 w-9 items-center rounded-full p-0.5 transition",
+                "flex h-6 w-11 items-center rounded-full p-0.5 transition cursor-pointer",
                 autoWithdraw ? "bg-[#0075FF]" : "bg-[#374151]"
               )}
             >
-              <span className={cn("h-4 w-4 rounded-full bg-white transition", autoWithdraw && "translate-x-4")} />
+              <span className={cn("h-5 w-5 rounded-full bg-white transition", autoWithdraw && "translate-x-5")} />
             </button>
           </div>
         </div>
       </div>
 
-      {/* Withdrawal History Table (Exact 5 Columns!) */}
+      {/* Withdrawal History — Mobile Stacked Cards (exact screenshot!) + Desktop Table */}
       <div className="space-y-3">
-        <h2 className="text-[18px] font-bold text-white">Withdrawal history</h2>
-        <div className="overflow-x-auto rounded-2xl border border-white/[0.07] bg-[#12151B]">
+        <h2 className="text-[20px] font-bold text-white">Withdrawal history</h2>
+
+        {/* Mobile Cards */}
+        <div className="space-y-3 md:hidden">
+          {dash.payouts.length === 0 ? (
+            <div className="rounded-2xl border border-white/[0.07] bg-[#12151B] px-4 py-8 text-center text-xs text-[#8E96A4]">
+              No withdrawal history yet.
+            </div>
+          ) : (
+            dash.payouts.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-2xl border border-white/[0.07] bg-[#12151B] p-4 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[19px] font-bold text-white tabular-nums">
+                    {fmtUsd(p.amount, rate, false)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                    <span
+                      className={cn(
+                        "h-2 w-2 rounded-full",
+                        p.status === "paid"
+                          ? "bg-[#16C76B]"
+                          : p.status === "rejected"
+                          ? "bg-rose-500"
+                          : "bg-[#F5C418]"
+                      )}
+                    />
+                    <span>
+                      {p.status === "paid"
+                        ? "Successful"
+                        : p.status === "requested"
+                        ? "Pending"
+                        : p.status.charAt(0).toUpperCase() + p.status.slice(1)}
+                    </span>
+                  </span>
+                </div>
+                <div className="text-[13px] font-medium text-[#CBD5E1] truncate">
+                  {p.payoutAccount || userEmail}
+                </div>
+                <div className="text-[11.5px] text-[#7D8593] tabular-nums">
+                  {fmtDateTimeDMY(p.requestedAt)}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto rounded-2xl border border-white/[0.07] bg-[#12151B]">
           <table className="w-full min-w-[760px] text-left text-xs tabular-nums">
             <thead className="border-b border-white/[0.07] bg-[#171B22] text-[11px] font-medium text-[#8E96A4]">
               <tr>
                 <th className="px-4 py-3.5">Creation date</th>
                 <th className="px-4 py-3.5">Processing date</th>
                 <th className="px-4 py-3.5">Amount</th>
-                <th className="px-4 py-3.5">Recipient</th>
+                <th className="px-4 py-3.5">Gaming account</th>
                 <th className="px-4 py-3.5">Status</th>
               </tr>
             </thead>
@@ -880,8 +960,8 @@ export function PartnerWithdrawalsView({
                   <tr key={p.id} className="hover:bg-white/[0.02]">
                     <td className="px-4 py-3.5 text-[#CBD5E1]">{fmtDateTimeDMY(p.requestedAt)}</td>
                     <td className="px-4 py-3.5 text-[#CBD5E1]">{fmtDateTimeDMY(p.requestedAt)}</td>
-                    <td className="px-4 py-3.5 font-semibold text-white">{fmtUsd(p.amount, rate, true)}</td>
-                    <td className="px-4 py-3.5 text-[#CBD5E1]">{p.payoutAccount}</td>
+                    <td className="px-4 py-3.5 font-semibold text-white">{fmtUsd(p.amount, rate, false)}</td>
+                    <td className="px-4 py-3.5 text-[#CBD5E1]">{p.payoutAccount || userEmail}</td>
                     <td className="px-4 py-3.5">
                       <span className="inline-flex items-center gap-1.5 font-medium text-white">
                         <span

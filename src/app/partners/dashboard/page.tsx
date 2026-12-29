@@ -4,6 +4,12 @@ import { PartnerDashboardClient } from "@/components/partners/PartnerDashboardCl
 
 export const metadata: Metadata = {
   title: "Partner Dashboard — 1WIN TZ Partners (RevShare & CPA)",
+  manifest: "/partners-manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "1WIN Partners",
+  },
 };
 
 export default function PartnerDashboardPage() {

@@ -67,6 +67,8 @@ export async function POST(req: Request) {
   try {
     const result = await placeDemoBets({
       userId: user.id,
+      walletId: user.wallet.id > 0 ? user.wallet.id : undefined,
+      currency: user.wallet.currency,
       betType: parsed.data.betType,
       stake: parsed.data.stake,
       acceptOddsChanges: parsed.data.acceptOddsChanges,
@@ -79,7 +81,7 @@ export async function POST(req: Request) {
       {
         ok: true,
         ...result,
-        message: `Demo bet placed (${result.betCodes.join(", ")})`,
+        message: `Bet placed (${result.betCodes.join(", ")})`,
       },
       { status: 201 }
     );

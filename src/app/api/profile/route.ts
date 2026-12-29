@@ -1,16 +1,19 @@
 import { NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { cookies } from "next/headers";
+import { and, desc, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { ensureDatabaseReady } from "@/db";
 import {
   auditLogs,
   responsibleGamblingLimits,
+  sessions,
   userProfiles,
   users,
 } from "@/db/schema";
-import { getCurrentUser } from "@/lib/auth/session";
+import { getCurrentUser, SESSION_COOKIE_NAME } from "@/lib/auth/session";
 import { getUserWalletAndTransactions } from "@/lib/wallet/service";
-import { hashPassword, verifyPassword } from "@/lib/auth/crypto";
+import { getUserWageringStatus } from "@/lib/wallet/wagering";
+import { hashPassword, hashToken, verifyPassword } from "@/lib/auth/crypto";
 import { verifySameOrigin } from "@/lib/auth/rate-limit";
 
 export async function GET() {
@@ -18,8 +21,9 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const db = await ensureDatabaseReady();
-  const [walletData, [rgLimits], [profileRow], activity] = await Promise.all([
+  const [walletData, wagering, [rgLimits], [profileRow], activity] = await Promise.all([
     getUserWalletAndTransactions(user.id, 40),
+    getUserWageringStatus(user.id, user.wallet.currency),
     db
       .select()
       .from(responsibleGamblingLimits)
@@ -38,6 +42,7 @@ export async function GET() {
     user,
     profile: profileRow ?? null,
     wallet: walletData?.wallet ?? null,
+    wagering,
     transactions: walletData?.transactions ?? [],
     responsibleGambling: rgLimits
       ? {
@@ -62,8 +67,13 @@ export async function GET() {
 }
 
 const patchProfileSchema = z.object({
-  section: z.enum(["profile", "responsible_gambling", "password"]),
+  section: z.enum(["profile", "responsible_gambling", "password", "logout_other_sessions"]),
   fullName: z.string().trim().max(80).optional(),
+  dateOfBirth: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a valid date of birth.")
+    .optional(),
   phone: z.string().trim().max(24).optional(),
   city: z.string().trim().max(60).optional(),
   locale: z.enum(["en", "sw"]).optional(),
@@ -101,6 +111,7 @@ export async function PATCH(req: Request) {
       .update(userProfiles)
       .set({
         fullName: data.fullName ?? undefined,
+        dateOfBirth: data.dateOfBirth ?? undefined,
         phone: data.phone ?? undefined,
         city: data.city ?? undefined,
         locale: data.locale ?? undefined,
@@ -116,6 +127,42 @@ export async function PATCH(req: Request) {
     });
 
     return NextResponse.json({ ok: true, message: "Profile updated." });
+  }
+
+  if (data.section === "logout_other_sessions") {
+    const cookieStore = await cookies();
+    const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const currentHash = rawToken ? hashToken(rawToken) : null;
+
+    if (currentHash) {
+      await db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(sessions.userId, user.id),
+            isNull(sessions.revokedAt),
+            ne(sessions.tokenHash, currentHash)
+          )
+        );
+    } else {
+      await db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessions.userId, user.id), isNull(sessions.revokedAt)));
+    }
+
+    await db.insert(auditLogs).values({
+      userId: user.id,
+      action: "auth.logout_other_sessions",
+      entityType: "user",
+      entityId: String(user.id),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      message: "Signed out on all other devices.",
+    });
   }
 
   if (data.section === "responsible_gambling") {

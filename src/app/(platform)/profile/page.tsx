@@ -18,6 +18,16 @@ import { cn, formatEATDateTime, formatMoney } from "@/lib/utils";
 
 interface ProfilePayload {
   wallet: { id: number; balance: number; currency: string; walletType: string } | null;
+  wagering?: {
+    currency: string;
+    requiredAmount: number;
+    wageredAmount: number;
+    remainingAmount: number;
+    progressPercent: number;
+    isUnlocked: boolean;
+    totalDeposited: number;
+    totalWagered: number;
+  } | null;
   transactions: Array<{
     id: number;
     txType: string;
@@ -87,6 +97,16 @@ export default function ProfilePage() {
     if (payRes.ok) {
       const pJson = await payRes.json();
       setRails(pJson.rails || []);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get("tab");
+      if (t === "wallet" || t === "profile" || t === "rg" || t === "security") {
+        setTab(t);
+      }
     }
   }, []);
 
@@ -259,7 +279,7 @@ export default function ProfilePage() {
 
         <div className="rounded-xl border border-[#21485F] bg-[#0A1C27] px-4 py-2.5 text-right">
           <span className="block text-[10px] font-bold tracking-wider text-[#8EA8B8] uppercase">
-            {user.wallet.walletType === "demo" ? "DEMO ACCOUNT BALANCE" : "MAIN BALANCE"}
+            {user.wallet.walletType === "demo" && !user.isPartnerDemo ? "DEMO ACCOUNT BALANCE" : "MAIN BALANCE"}
           </span>
           <span className="text-xl font-black text-[#38BDF8]">
             {formatMoney(user.wallet.balance, user.wallet.currency)}
@@ -309,7 +329,7 @@ export default function ProfilePage() {
       {/* TAB 1: Wallet & Ledger */}
       {tab === "wallet" && (
         <div className="space-y-4">
-          {user.wallet.walletType === "demo" ? (
+          {user.wallet.walletType === "demo" && !user.isPartnerDemo ? (
             <div className="rounded-xl border border-[#1A3B4E] bg-[#0E2431] p-4">
               <h2 className="text-sm font-black text-white">Demo Credit Top-Up (Demo Accounts Only)</h2>
               <p className="mt-1 text-xs text-[#8EA8B8]">
@@ -348,7 +368,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={openDepositModal}
-                  className="rounded-xl bg-[#0075FF] px-5 py-2.5 text-xs font-black text-white shadow-[0_4px_16px_rgba(0,117,255,0.4)] hover:bg-[#1A88FF]"
+                  className="rounded-xl bg-[#0075FF] px-5 py-2.5 text-xs font-black text-white hover:bg-[#1A88FF]"
                 >
                   Deposit
                 </button>
@@ -359,6 +379,90 @@ export default function ProfilePage() {
                 >
                   Withdraw
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* 100% Deposit Wagering Requirement Status Card (Real Accounts) */}
+          {user.wallet.walletType !== "demo" && data?.wagering && (
+            <div
+              className={cn(
+                "rounded-xl border p-4",
+                data.wagering.isUnlocked
+                  ? "border-[#1ED760]/30 bg-[#0E2431]"
+                  : "border-amber-400/35 bg-[#122634]"
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-sm font-black text-white">
+                    <Lock className="h-4 w-4 text-amber-300" />
+                    Wagering Requirement (100% Turnover)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#8EA8B8]">
+                    Every deposit and redeemed bonus code must be wagered 1× on sports or casino
+                    before withdrawing. Cancelled or voided bets do not count.
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "rounded-full px-2.5 py-1 text-[11px] font-extrabold uppercase",
+                    data.wagering.isUnlocked
+                      ? "bg-[#1ED760]/15 text-[#1ED760]"
+                      : "bg-amber-400/15 text-amber-300"
+                  )}
+                >
+                  {data.wagering.isUnlocked
+                    ? "Withdrawals Unlocked"
+                    : `Remaining: ${formatMoney(data.wagering.remainingAmount, data.wagering.currency)}`}
+                </span>
+              </div>
+
+              {!data.wagering.isUnlocked && data.wagering.requiredAmount > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+                    <span className="text-[#CFE0EA]">
+                      Wagered:{" "}
+                      <strong className="text-white">
+                        {formatMoney(data.wagering.wageredAmount, data.wagering.currency)}
+                      </strong>{" "}
+                      / {formatMoney(data.wagering.requiredAmount, data.wagering.currency)}
+                    </span>
+                    <span className="text-amber-300">{data.wagering.progressPercent}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#081922]">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#0075FF] to-[#38BDF8] transition-all duration-300"
+                      style={{ width: `${data.wagering.progressPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-3 grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3 text-xs">
+                <div>
+                  <span className="block text-[10.5px] text-[#8EA8B8]">Deposits &amp; Bonus Codes</span>
+                  <span className="font-bold text-white tabular-nums">
+                    {formatMoney(data.wagering.totalDeposited, data.wagering.currency)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10.5px] text-[#8EA8B8]">Qualifying Turnover</span>
+                  <span className="font-bold text-white tabular-nums">
+                    {formatMoney(data.wagering.totalWagered, data.wagering.currency)}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="block text-[10.5px] text-[#8EA8B8]">Remaining Required</span>
+                  <span
+                    className={cn(
+                      "font-bold tabular-nums",
+                      data.wagering.isUnlocked ? "text-[#1ED760]" : "text-amber-300"
+                    )}
+                  >
+                    {formatMoney(data.wagering.remainingAmount, data.wagering.currency)}
+                  </span>
+                </div>
               </div>
             </div>
           )}

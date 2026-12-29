@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { ensureDatabaseReady } from "@/db";
 import {
   betSelections,
@@ -15,6 +15,20 @@ import {
 import { settleMatchAndBets } from "@/lib/betting/engine";
 import { publishLiveEvent } from "@/lib/realtime/live-bus";
 import { roundOdds } from "@/lib/utils";
+import {
+  generateLiveFallbackMarkets,
+  isMatchResultEffectivelyDecided,
+  LIVE_MAX_OPEN_ODDS,
+  LIVE_MIN_OPEN_ODDS,
+  RESULT_MARKET_KEYS,
+  type GeneratedLiveMarket,
+} from "./live-odds-pricing";
+import {
+  fetchSportsGameOddsForLeague,
+  findMatchingSgoEvent,
+  mapApiFootballLeagueToSgo,
+  mapSgoEventToMarkets,
+} from "./sportsgameodds";
 
 const BASE_URL = process.env.API_FOOTBALL_BASE_URL || "https://v3.football.api-sports.io";
 
@@ -72,6 +86,11 @@ interface ApiFootballFixtureItem {
 
 interface ApiFootballLiveOddsItem {
   fixture: { id: number };
+  status?: {
+    stopped?: boolean;
+    blocked?: boolean;
+    finished?: boolean;
+  };
   odds: Array<{
     id: number;
     name: string;
@@ -670,9 +689,85 @@ function mapApiFootballMarket(
   return null;
 }
 
-function pickBestBookmaker(po?: ApiFootballPreMatchOddsItem) {
+const PREFERRED_BOOKMAKER_NAMES = [
+  "bet365",
+  "pinnacle",
+  "1xbet",
+  "betano",
+  "betway",
+  "william hill",
+  "unibet",
+  "marathonbet",
+  "bwin",
+  "betfair",
+];
+
+function getBookmakerTier(name: string): number {
+  const norm = name.trim().toLowerCase();
+  const idx = PREFERRED_BOOKMAKER_NAMES.findIndex((p) => norm.includes(p));
+  return idx === -1 ? PREFERRED_BOOKMAKER_NAMES.length + 1 : idx;
+}
+
+export function pickBestBookmaker(po?: ApiFootballPreMatchOddsItem) {
   if (!po?.bookmakers?.length) return undefined;
-  return [...po.bookmakers].sort((a, b) => (b.bets?.length || 0) - (a.bets?.length || 0))[0];
+  return [...po.bookmakers].sort((a, b) => {
+    const aHasDepth = (a.bets?.length || 0) >= 4;
+    const bHasDepth = (b.bets?.length || 0) >= 4;
+    if (aHasDepth !== bHasDepth) return aHasDepth ? -1 : 1;
+
+    const tierDiff = getBookmakerTier(a.name) - getBookmakerTier(b.name);
+    if (tierDiff !== 0) return tierDiff;
+
+    return (b.bets?.length || 0) - (a.bets?.length || 0);
+  })[0];
+}
+
+async function loadStoredPreMatch1x2Odds(
+  db: Awaited<ReturnType<typeof ensureDatabaseReady>>,
+  matchId: number
+): Promise<{ home?: number | null; draw?: number | null; away?: number | null } | null> {
+  const rows = await db
+    .select({
+      selectionId: selections.id,
+      outcomeKey: selections.outcomeKey,
+    })
+    .from(selections)
+    .innerJoin(markets, eq(selections.marketId, markets.id))
+    .where(and(eq(markets.matchId, matchId), eq(markets.marketKey, "1x2")));
+
+  if (rows.length === 0) return null;
+  const outcomeBySelId = new Map(rows.map((r) => [r.selectionId, r.outcomeKey]));
+  const historyRows = await db
+    .select({
+      selectionId: oddsHistory.selectionId,
+      newOdds: oddsHistory.newOdds,
+      source: oddsHistory.source,
+    })
+    .from(oddsHistory)
+    .where(
+      inArray(
+        oddsHistory.selectionId,
+        rows.map((r) => r.selectionId)
+      )
+    )
+    .orderBy(desc(oddsHistory.recordedAt))
+    .limit(60);
+
+  const result: { home?: number; draw?: number; away?: number } = {};
+  for (const h of historyRows) {
+    const src = (h.source || "").toLowerCase();
+    // Skip any in-play / live ticks so we anchor strictly to the closing pre-match line
+    if (src.includes("live") || src.includes("poisson")) continue;
+    const key = outcomeBySelId.get(h.selectionId);
+    const parsed = parseFloat(h.newOdds);
+    if (!Number.isFinite(parsed) || parsed <= 1.01) continue;
+    if (key === "home" && result.home === undefined) result.home = parsed;
+    if (key === "draw" && result.draw === undefined) result.draw = parsed;
+    if (key === "away" && result.away === undefined) result.away = parsed;
+    if (result.home && result.draw && result.away) break;
+  }
+
+  return result.home && result.away ? result : null;
 }
 
 async function apiFootballFetchPaged<T>(
@@ -703,6 +798,7 @@ async function apiFootballFetch<T>(endpoint: string): Promise<T> {
 
 const syncThrottle = globalThis as unknown as {
   __lastApiFootballLiveSyncAt?: number;
+  __lastApiFootballFullSyncAt?: number;
   __apiFootballSyncInFlight?: Promise<SyncSummary> | null;
 };
 
@@ -977,30 +1073,226 @@ const CORE_WORLDWIDE_MARKET_KEYS = new Set([
   "away_team_goals",
 ]);
 
-async function upsertMarketsForMatch(
+export interface LiveMatchOddsContext {
+  homeScore: number;
+  awayScore: number;
+  clockMinute: number | null;
+  matchStatus: string;
+}
+
+const FIRST_HALF_MARKET_KEYS = new Set([
+  "ht_result",
+  "double_chance_ht",
+  "over_under_ht",
+  "btts_ht",
+]);
+
+/**
+ * Sportsbook consistency & anti-arbitrage guard for live odds snapshots:
+ * - Suspends already-decided/impossible lines (1st-half markets after 45', O/U lines below total goals,
+ *   BTTS when both scored, clean sheet after conceding, impossible correct scores, first team to score after a goal).
+ * - Suspends Double Chance selections that contradict open 1X2 odds (e.g. X2 > Away or 1X > Home).
+ */
+export function applyLiveOddsConsistencyGuards<
+  T extends {
+    marketKey: string;
+    selections: Array<{ outcomeKey: string; line?: string; odds: number; suspended: boolean }>;
+  }
+>(mappedList: T[], ctx: LiveMatchOddsContext): T[] {
+  const totalGoals = Math.max(0, ctx.homeScore) + Math.max(0, ctx.awayScore);
+  const pastFirstHalf = ctx.matchStatus === "halftime" || (ctx.clockMinute ?? 0) >= 45;
+  const resultDecided = isMatchResultEffectivelyDecided(
+    ctx.homeScore,
+    ctx.awayScore,
+    ctx.clockMinute,
+    ctx.matchStatus
+  );
+
+  // Read open 1X2 odds from this live snapshot to validate Double Chance
+  const m1x2 = mappedList.find((m) => m.marketKey === "1x2");
+  const open1x2 = {
+    home: m1x2?.selections.find((s) => s.outcomeKey === "home" && !s.suspended)?.odds ?? null,
+    draw: m1x2?.selections.find((s) => s.outcomeKey === "draw" && !s.suspended)?.odds ?? null,
+    away: m1x2?.selections.find((s) => s.outcomeKey === "away" && !s.suspended)?.odds ?? null,
+  };
+
+  for (const m of mappedList) {
+    if (pastFirstHalf && FIRST_HALF_MARKET_KEYS.has(m.marketKey)) {
+      for (const s of m.selections) s.suspended = true;
+      continue;
+    }
+
+    if (resultDecided && RESULT_MARKET_KEYS.has(m.marketKey)) {
+      for (const s of m.selections) s.suspended = true;
+      continue;
+    }
+
+    if (m.marketKey === "btts" && ctx.homeScore > 0 && ctx.awayScore > 0) {
+      for (const s of m.selections) s.suspended = true;
+      continue;
+    }
+
+    if (m.marketKey === "clean_sheet_home" && ctx.awayScore > 0) {
+      for (const s of m.selections) s.suspended = true;
+      continue;
+    }
+
+    if (m.marketKey === "clean_sheet_away" && ctx.homeScore > 0) {
+      for (const s of m.selections) s.suspended = true;
+      continue;
+    }
+
+    if (m.marketKey === "first_team_score" && totalGoals > 0) {
+      for (const s of m.selections) s.suspended = true;
+      continue;
+    }
+
+    if (m.marketKey === "over_under_goals") {
+      for (const s of m.selections) {
+        const lineNum = s.line ? parseFloat(s.line) : NaN;
+        if (Number.isFinite(lineNum) && lineNum < totalGoals) {
+          s.suspended = true;
+        }
+      }
+    }
+
+    if (m.marketKey === "correct_score") {
+      for (const s of m.selections) {
+        const parts = s.outcomeKey.split("-").map((n) => parseInt(n, 10));
+        if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+          if (parts[0] < ctx.homeScore || parts[1] < ctx.awayScore) {
+            s.suspended = true;
+          }
+        }
+      }
+    }
+
+    if (m.marketKey === "double_chance") {
+      let hasContradiction = false;
+      for (const s of m.selections) {
+        if (s.suspended) continue;
+        // A Double Chance (union of two outcomes) can NEVER legitimately pay more than either constituent single outcome
+        if (s.outcomeKey === "1x") {
+          const cap = Math.min(open1x2.home ?? Infinity, open1x2.draw ?? Infinity);
+          if (Number.isFinite(cap) && s.odds > Math.max(1.01, cap)) hasContradiction = true;
+        } else if (s.outcomeKey === "12") {
+          const cap = Math.min(open1x2.home ?? Infinity, open1x2.away ?? Infinity);
+          if (Number.isFinite(cap) && s.odds > Math.max(1.01, cap)) hasContradiction = true;
+        } else if (s.outcomeKey === "x2") {
+          const cap = Math.min(open1x2.draw ?? Infinity, open1x2.away ?? Infinity);
+          if (Number.isFinite(cap) && s.odds > Math.max(1.01, cap)) hasContradiction = true;
+        }
+      }
+      if (hasContradiction) {
+        for (const s of m.selections) s.suspended = true;
+        continue;
+      }
+    }
+
+    // Extreme-odds suspension: close effectively decided (<= 1.03) or virtually impossible (>= 25.00) live selections
+    for (const s of m.selections) {
+      if (s.odds < LIVE_MIN_OPEN_ODDS || s.odds > LIVE_MAX_OPEN_ODDS) {
+        s.suspended = true;
+      }
+    }
+  }
+
+  return mappedList;
+}
+
+/**
+ * Suspends every currently-open market and selection on a live match when the live odds feed
+ * stops/blocks trading or omits the fixture (prevents frozen pre-match odds from staying bettable).
+ */
+async function suspendAllOpenMarketsForMatch(matchId: number): Promise<void> {
+  const db = await ensureDatabaseReady();
+  const now = new Date();
+  const suspendedUpdates: Array<{
+    selectionId: number;
+    marketId: number;
+    odds: number;
+    previousOdds: number;
+    status: string;
+  }> = [];
+
+  await db.transaction(async (tx) => {
+    const existingMarkets = await tx
+      .select()
+      .from(markets)
+      .where(eq(markets.matchId, matchId));
+    const openMarkets = existingMarkets.filter((m) => m.status === "open");
+    if (openMarkets.length > 0) {
+      await tx
+        .update(markets)
+        .set({ status: "suspended", updatedAt: now })
+        .where(
+          inArray(
+            markets.id,
+            openMarkets.map((m) => m.id)
+          )
+        );
+    }
+
+    const allMarketIds = existingMarkets.map((m) => m.id);
+    if (allMarketIds.length === 0) return;
+
+    const openSels = await tx
+      .select()
+      .from(selections)
+      .where(and(inArray(selections.marketId, allMarketIds), eq(selections.status, "open")));
+
+    if (openSels.length > 0) {
+      await tx
+        .update(selections)
+        .set({ status: "suspended", updatedAt: now })
+        .where(
+          inArray(
+            selections.id,
+            openSels.map((s) => s.id)
+          )
+        );
+      for (const s of openSels) {
+        const odd = parseFloat(s.odds);
+        suspendedUpdates.push({
+          selectionId: s.id,
+          marketId: s.marketId,
+          odds: odd,
+          previousOdds: odd,
+          status: "suspended",
+        });
+      }
+    }
+  });
+
+  if (suspendedUpdates.length > 0) {
+    publishLiveEvent({
+      type: "odds_tick",
+      timestamp: now.toISOString(),
+      matchId,
+      selectionUpdates: suspendedUpdates,
+    });
+  }
+}
+
+async function upsertMappedMarketsForMatch(
   matchId: number,
-  homeName: string,
-  awayName: string,
-  rawBets: Array<{
-    name: string;
-    values: Array<{ value: string | number; odd: string; handicap?: string; suspended?: boolean }>;
-  }>,
+  mappedList: GeneratedLiveMarket[],
   sourceLabel: string,
-  options?: { coreOnly?: boolean }
+  options?: { liveContext?: LiveMatchOddsContext }
 ): Promise<number> {
   const db = await ensureDatabaseReady();
+  const mappedByKey = new Map(mappedList.map((m) => [m.marketKey, m]));
 
-  // Deduplicate mapped markets in memory first
-  type MappedMarketItem = NonNullable<ReturnType<typeof mapApiFootballMarket>>;
-  const mappedByKey = new Map<string, MappedMarketItem>();
-  for (const b of rawBets) {
-    const mapped = mapApiFootballMarket(b.name, homeName, awayName, b.values);
-    if (!mapped || mappedByKey.has(mapped.marketKey)) continue;
-    if (options?.coreOnly && !CORE_WORLDWIDE_MARKET_KEYS.has(mapped.marketKey)) continue;
-    mappedByKey.set(mapped.marketKey, mapped);
+  if (mappedList.length === 0) {
+    if (options?.liveContext) {
+      await suspendAllOpenMarketsForMatch(matchId);
+    }
+    return 0;
   }
-  const mappedList = Array.from(mappedByKey.values());
-  if (mappedList.length === 0) return 0;
+
+  if (options?.liveContext) {
+    applyLiveOddsConsistencyGuards(mappedList, options.liveContext);
+  }
 
   const allSelectionUpdates: Array<{
     selectionId: number;
@@ -1038,17 +1330,32 @@ async function upsertMarketsForMatch(
       }
     }
 
-    // Update market status only when changed
+    // Update market status only when changed; on live snapshots, suspend any previously-open
+    // pre-match or earlier markets that are no longer offered in the live feed!
     const now = new Date();
+    const presentOutcomeKeysByMarketId = new Map<number, Set<string>>();
     for (const m of mappedList) {
       const row = marketMap.get(m.marketKey);
       if (!row || row.status === "settled" || row.status === "void") continue;
+      presentOutcomeKeysByMarketId.set(row.id, new Set(m.selections.map((s) => s.outcomeKey)));
       const desiredStatus = m.selections.every((s) => s.suspended) ? "suspended" : "open";
       if (row.status !== desiredStatus) {
         await tx
           .update(markets)
           .set({ status: desiredStatus, updatedAt: now })
           .where(eq(markets.id, row.id));
+      }
+    }
+
+    if (options?.liveContext) {
+      const staleOpenMarketIds = existingMarkets
+        .filter((em) => em.status === "open" && !mappedByKey.has(em.marketKey))
+        .map((em) => em.id);
+      if (staleOpenMarketIds.length > 0) {
+        await tx
+          .update(markets)
+          .set({ status: "suspended", updatedAt: now })
+          .where(inArray(markets.id, staleOpenMarketIds));
       }
     }
 
@@ -1126,6 +1433,36 @@ async function upsertMarketsForMatch(
       }
     }
 
+    if (options?.liveContext) {
+      // Suspend any open selection belonging to an omitted market OR an omitted line (e.g. Over 0.5/1.5 at 0-2)
+      const staleOpenSels = existingSels.filter((s) => {
+        if (s.status !== "open") return false;
+        const presentKeys = presentOutcomeKeysByMarketId.get(s.marketId);
+        return !presentKeys || !presentKeys.has(s.outcomeKey);
+      });
+      if (staleOpenSels.length > 0) {
+        await tx
+          .update(selections)
+          .set({ status: "suspended", updatedAt: now })
+          .where(
+            inArray(
+              selections.id,
+              staleOpenSels.map((s) => s.id)
+            )
+          );
+        for (const s of staleOpenSels) {
+          const odd = parseFloat(s.odds);
+          allSelectionUpdates.push({
+            selectionId: s.id,
+            marketId: s.marketId,
+            odds: odd,
+            previousOdds: odd,
+            status: "suspended",
+          });
+        }
+      }
+    }
+
     if (toInsertSels.length > 0) {
       await tx.insert(selections).values(toInsertSels);
     }
@@ -1144,6 +1481,64 @@ async function upsertMarketsForMatch(
   }
 
   return mappedList.length;
+}
+
+async function upsertMarketsForMatch(
+  matchId: number,
+  homeName: string,
+  awayName: string,
+  rawBets: Array<{
+    name: string;
+    values: Array<{ value: string | number; odd: string; handicap?: string; suspended?: boolean }>;
+  }>,
+  sourceLabel: string,
+  options?: { coreOnly?: boolean; liveContext?: LiveMatchOddsContext }
+): Promise<number> {
+  // Deduplicate mapped markets in memory first
+  type MappedMarketItem = NonNullable<ReturnType<typeof mapApiFootballMarket>>;
+  const mappedByKey = new Map<string, MappedMarketItem>();
+  for (const b of rawBets) {
+    const mapped = mapApiFootballMarket(b.name, homeName, awayName, b.values);
+    if (!mapped || mappedByKey.has(mapped.marketKey)) continue;
+    if (options?.coreOnly && !CORE_WORLDWIDE_MARKET_KEYS.has(mapped.marketKey)) continue;
+    mappedByKey.set(mapped.marketKey, mapped);
+  }
+  const mappedList = Array.from(mappedByKey.values());
+
+  // Enrich live snapshots with safe, settlement-verified Poisson derived markets
+  // (e.g. Double Chance, DNB, Asian Handicap, Correct Score, Team Totals, Exact Goals, Result/BTTS)
+  // whenever API-Football /odds/live omits them, anchored to the live 1X2 feed when open.
+  const lc = options?.liveContext;
+  if (
+    lc &&
+    mappedList.length > 0 &&
+    !(lc.matchStatus === "live" && (lc.clockMinute ?? 0) >= 90)
+  ) {
+    const live1x2 = mappedByKey.get("1x2");
+    const liveHome = live1x2?.selections.find((s) => s.outcomeKey === "home" && !s.suspended)?.odds ?? null;
+    const liveDraw = live1x2?.selections.find((s) => s.outcomeKey === "draw" && !s.suspended)?.odds ?? null;
+    const liveAway = live1x2?.selections.find((s) => s.outcomeKey === "away" && !s.suspended)?.odds ?? null;
+    const derived = generateLiveFallbackMarkets({
+      homeName,
+      awayName,
+      homeScore: lc.homeScore,
+      awayScore: lc.awayScore,
+      clockMinute: lc.clockMinute,
+      matchStatus: lc.matchStatus,
+      preMatchOdds:
+        liveHome && liveAway ? { home: liveHome, draw: liveDraw, away: liveAway } : undefined,
+    });
+    for (const dm of derived) {
+      if (!mappedByKey.has(dm.marketKey)) {
+        mappedByKey.set(dm.marketKey, dm);
+        mappedList.push(dm);
+      }
+    }
+  }
+
+  return upsertMappedMarketsForMatch(matchId, mappedList, sourceLabel, {
+    liveContext: options?.liveContext,
+  });
 }
 
 /**
@@ -1196,14 +1591,174 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
       liveSynced += 1;
 
       const lo = liveOddsByFixId.get(fix.fixture.id);
-      if (lo && lo.odds?.length > 0) {
-        marketsUpserted += await upsertMarketsForMatch(
+      const liveContext: LiveMatchOddsContext = {
+        homeScore: fix.goals.home ?? 0,
+        awayScore: fix.goals.away ?? 0,
+        clockMinute: fix.fixture.status.elapsed,
+        matchStatus: up.status,
+      };
+      const liveFeedUsable = Boolean(
+        lo &&
+          lo.odds?.length > 0 &&
+          !lo.status?.finished &&
+          !lo.status?.blocked &&
+          !lo.status?.stopped
+      );
+
+      let upsertedCount = 0;
+      if (liveFeedUsable && lo) {
+        upsertedCount = await upsertMarketsForMatch(
           up.matchId,
           up.homeName,
           up.awayName,
           lo.odds,
-          "api-football-live"
+          "api-football-live",
+          { liveContext }
         );
+      }
+
+      // If API-Football /odds/live omits this fixture (NOT when it explicitly stops/blocks/finishes trading!),
+      // keep live betting open with Poisson odds only prior to minute 90.
+      const explicitlyPaused = Boolean(
+        lo?.status?.finished || lo?.status?.blocked || lo?.status?.stopped
+      );
+      if (upsertedCount === 0 && !explicitlyPaused && (up.status === "live" || up.status === "halftime")) {
+        const isFinalStoppage = up.status === "live" && (fix.fixture.status.elapsed ?? 0) >= 90;
+        if (isFinalStoppage) {
+          await suspendAllOpenMarketsForMatch(up.matchId);
+        } else {
+          const preMatchOdds = await loadStoredPreMatch1x2Odds(db, up.matchId).catch(() => null);
+          const fallbackMarkets = generateLiveFallbackMarkets({
+            homeName: up.homeName,
+            awayName: up.awayName,
+            homeScore: liveContext.homeScore,
+            awayScore: liveContext.awayScore,
+            clockMinute: liveContext.clockMinute,
+            matchStatus: up.status,
+            preMatchOdds,
+          });
+          upsertedCount = await upsertMappedMarketsForMatch(
+            up.matchId,
+            fallbackMarkets,
+            "live-poisson-model",
+            { liveContext }
+          );
+        }
+      } else if (upsertedCount === 0) {
+        await suspendAllOpenMarketsForMatch(up.matchId);
+      }
+
+      marketsUpserted += upsertedCount;
+    }
+
+    // 1b. Reconcile any DB matches still marked live/halftime that are no longer live on API-Football,
+    //     PLUS any scheduled matches whose kickoff passed > 2 hours ago (missed live transition)
+    const dbLiveRows = await db
+      .select({
+        id: matches.id,
+        externalId: matches.externalId,
+        kickoffAt: matches.kickoffAt,
+      })
+      .from(matches)
+      .where(
+        and(
+          eq(matches.externalProvider, "api-football"),
+          inArray(matches.status, ["live", "halftime"])
+        )
+      );
+
+    const staleScheduledCutoff = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const dbStaleScheduledRows = await db
+      .select({
+        id: matches.id,
+        externalId: matches.externalId,
+        kickoffAt: matches.kickoffAt,
+      })
+      .from(matches)
+      .where(
+        and(
+          eq(matches.externalProvider, "api-football"),
+          eq(matches.status, "scheduled"),
+          lt(matches.kickoffAt, staleScheduledCutoff)
+        )
+      )
+      .limit(40);
+
+    const seenReconcileIds = new Set<number>();
+    const staleLive = [...dbLiveRows, ...dbStaleScheduledRows].filter((row) => {
+      if (!row.externalId || liveIdsNow.has(row.externalId)) return false;
+      if (seenReconcileIds.has(row.id)) return false;
+      seenReconcileIds.add(row.id);
+      return true;
+    });
+    if (staleLive.length > 0) {
+      // Immediately suspend open markets on any DB live match missing from /fixtures?live=all
+      // so ended matches can NEVER accept bets even if /fixtures?ids=... fails or rate-limits.
+      const missingLiveRows = dbLiveRows.filter(
+        (r) => !r.externalId || !liveIdsNow.has(r.externalId)
+      );
+      for (const mRow of missingLiveRows) {
+        await suspendAllOpenMarketsForMatch(mRow.id);
+      }
+
+      // Track which IDs were explicitly returned by /fixtures?ids=
+      const verifiedIds = new Set<string>();
+
+      // API-Football /fixtures?ids=a-b-c supports up to 20 IDs per request
+      for (let i = 0; i < staleLive.length; i += 20) {
+        const batch = staleLive.slice(i, i + 20);
+        const idsParam = batch.map((b) => b.externalId).join("-");
+        const verified = await apiFootballFetch<ApiFootballFixtureItem[]>(
+          `/fixtures?ids=${idsParam}`
+        ).catch(() => []);
+        apiCalls += 1;
+
+        for (const fix of verified || []) {
+          verifiedIds.add(String(fix.fixture.id));
+          const matchRow = batch.find((b) => b.externalId === String(fix.fixture.id));
+          if (!matchRow) continue;
+          const nextStatus = mapStatus(fix.fixture.status.short);
+          if (
+            nextStatus === "finished" ||
+            nextStatus === "postponed" ||
+            nextStatus === "cancelled" ||
+            nextStatus === "abandoned"
+          ) {
+            const res = await settleMatchAndBets({
+              matchId: matchRow.id,
+              finalStatus: nextStatus,
+              homeScore: fix.goals.home ?? 0,
+              awayScore: fix.goals.away ?? 0,
+              htHomeScore: fix.score?.halftime?.home ?? undefined,
+              htAwayScore: fix.score?.halftime?.away ?? undefined,
+              resultSource: "api-football-verified",
+            });
+            settledBetsCount += res.settledBetsCount;
+          } else {
+            await db
+              .update(matches)
+              .set({
+                status: nextStatus,
+                clockMinute: fix.fixture.status.elapsed,
+                homeScore: fix.goals.home ?? 0,
+                awayScore: fix.goals.away ?? 0,
+                updatedAt: new Date(),
+              })
+              .where(eq(matches.id, matchRow.id));
+          }
+        }
+      }
+
+      // Close unverified ghost live matches older than 180 minutes from kickoff
+      const ghostCutoffMs = Date.now() - 180 * 60 * 1000;
+      for (const mRow of missingLiveRows) {
+        if (mRow.externalId && verifiedIds.has(mRow.externalId)) continue;
+        if (mRow.kickoffAt.getTime() < ghostCutoffMs) {
+          await db
+            .update(matches)
+            .set({ status: "finished", updatedAt: new Date() })
+            .where(eq(matches.id, mRow.id));
+        }
       }
     }
 
@@ -1259,7 +1814,7 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
         for (const po of page1.response || []) {
           mergePreOdds(po);
         }
-        const totalPages = Math.min(page1.paging?.total || 1, 36);
+        const totalPages = Math.min(page1.paging?.total || 1, 18);
         for (let p = 2; p <= totalPages; p++) {
           remainingPageRequests.push(`/odds?date=${dayIsos[i]}&page=${p}`);
         }
@@ -1321,8 +1876,8 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
       }
 
       // Step 2b: Also fetch the next 15 real upcoming fixtures (full matchday+) for every priority league
-      // (Tanzania NBC Premier League, EPL, UEFA CL/EL/UECL, La Liga, Bundesliga, Serie A, Ligue 1, CAF CL/Confed, Championship, Primeira Liga, Eredivisie, Super Lig)
-      const priorityLeagueFetchIds = [567, 39, 2, 3, 848, 140, 135, 78, 61, 12, 20, 40, 94, 88, 203];
+      // (EPL, UEFA CL/EL/UECL, La Liga, Bundesliga, Serie A, Ligue 1, CAF CL/Confed, Championship, Primeira Liga, Eredivisie, Super Lig)
+      const priorityLeagueFetchIds = [39, 2, 3, 848, 140, 135, 78, 61, 12, 20, 40, 94, 88, 203];
       const priorityFixtureResults = await Promise.all(
         priorityLeagueFetchIds.map((lid) =>
           apiFootballFetch<ApiFootballFixtureItem[]>(`/fixtures?league=${lid}&next=15`).catch(() => [])
@@ -1380,9 +1935,9 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
         }
       }
 
-      // Directly fetch full bookmaker odds (/odds?fixture={id}) for every priority fixture within the next 8 days
-      // whose best bookmaker currently has < 20 bets (covers Sat/Sun/Mon full rounds like Arsenal vs Man Utd, Chelsea vs Aston Villa, Liverpool vs Tottenham)
-      const eightDaysOutMs = Date.now() + 8 * 24 * 3600 * 1000;
+      // Directly fetch full bookmaker odds (/odds?fixture={id}) for every priority fixture within the next 40 days
+      // whose best bookmaker currently has < 20 bets (covers winter-break rounds like Ligue 1 Jan 2 and UEFA CL/EL Jan 19-21!)
+      const fortyDaysOutMs = Date.now() + 40 * 24 * 3600 * 1000;
       const priorityFixturesNeedingOdds: ApiFootballFixtureItem[] = [];
       const seenPriorityFix = new Set<number>();
       for (const { fixtures } of leaguesWithNext) {
@@ -1391,7 +1946,7 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
             continue;
           }
           const kickoffMs = new Date(fix.fixture.date).getTime();
-          if (kickoffMs > eightDaysOutMs) continue;
+          if (kickoffMs > fortyDaysOutMs) continue;
           const bestCount = pickBestBookmaker(preOddsByFixId.get(fix.fixture.id))?.bets?.length || 0;
           if (bestCount < 20) {
             seenPriorityFix.add(fix.fixture.id);
@@ -1400,7 +1955,7 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
         }
       }
 
-      // Sort by competition priority first, then kickoff ascending so EPL/UCL/La Liga/Serie A/Bundesliga/etc. always get full Bet365 odds
+      // Sort by competition priority first, then kickoff ascending so EPL/UCL/La Liga/Serie A/Bundesliga/Ligue 1/UEL always get full odds
       priorityFixturesNeedingOdds.sort((a, b) => {
         const aP = PRIORITY_LEAGUE_IDS.get(a.league.id)?.priority ?? 50;
         const bP = PRIORITY_LEAGUE_IDS.get(b.league.id)?.priority ?? 50;
@@ -1408,7 +1963,7 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
         return new Date(a.fixture.date).getTime() - new Date(b.fixture.date).getTime();
       });
 
-      const directOddsTargets = priorityFixturesNeedingOdds.slice(0, 120);
+      const directOddsTargets = priorityFixturesNeedingOdds.slice(0, 110);
       const BATCH_SIZE = 12;
       for (let i = 0; i < directOddsTargets.length; i += BATCH_SIZE) {
         const chunk = directOddsTargets.slice(i, i + BATCH_SIZE);
@@ -1428,13 +1983,192 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
         }
       }
 
+      const EARLY_OPENING_LEAGUE_IDS = new Set<number>([2, 3, 848, 39, 140, 135, 78, 61, 12, 20]);
+      const buildEarlyOpeningBets = (fixtureId: number): ApiFootballPreMatchOddsItem["bookmakers"][number]["bets"] => {
+        // Deterministic balanced Poisson-based opening lines until bookmakers open pre-match lines (~14 days before kickoff)
+        const seed = Math.abs(Math.sin(fixtureId * 12.9898) * 43758.5453) % 1;
+        const seed2 = Math.abs(Math.sin(fixtureId * 78.233 + 1.7) * 24634.6345) % 1;
+        // Home win prob between 0.28 and 0.56, draw ~0.24-0.29, away remainder
+        const pHome = 0.28 + seed * 0.28;
+        const pDraw = 0.24 + (1 - Math.abs(pHome - 0.42) * 2) * 0.05;
+        const pAway = Math.max(0.16, 1 - pHome - pDraw);
+        const norm = pHome + pDraw + pAway;
+        const ph = pHome / norm;
+        const pd = pDraw / norm;
+        const pa = pAway / norm;
+        const margin = 1.055;
+        const odd = (p: number) => Math.max(1.06, roundOdds(1 / (p * margin))).toFixed(2);
+
+        const lambdaTotal = 2.35 + seed2 * 0.65; // 2.35..3.00 expected goals
+        const lambdaH = lambdaTotal * (0.42 + (ph - pa) * 0.35);
+        const lambdaA = Math.max(0.65, lambdaTotal - lambdaH);
+        const pOver = (lam: number, k: number) => {
+          let cdf = 0;
+          let term = Math.exp(-lam);
+          for (let i = 0; i <= k; i++) {
+            if (i > 0) term *= lam / i;
+            cdf += term;
+          }
+          return Math.min(0.92, Math.max(0.08, 1 - cdf));
+        };
+        const pBtts = Math.min(0.75, Math.max(0.32, (1 - Math.exp(-lambdaH)) * (1 - Math.exp(-lambdaA))));
+        const p1x = ph + pd;
+        const p12 = ph + pa;
+        const px2 = pd + pa;
+        const dnbH = ph / (ph + pa);
+        const dnbA = pa / (ph + pa);
+        const htH = ph * 0.72;
+        const htA = pa * 0.72;
+        const htD = Math.max(0.32, 1 - htH - htA);
+        const pH0 = Math.exp(-lambdaH);
+        const pA0 = Math.exp(-lambdaA);
+
+        return [
+          {
+            id: 1,
+            name: "Match Winner",
+            values: [
+              { value: "Home", odd: odd(ph) },
+              { value: "Draw", odd: odd(pd) },
+              { value: "Away", odd: odd(pa) },
+            ],
+          },
+          {
+            id: 12,
+            name: "Double Chance",
+            values: [
+              { value: "Home/Draw", odd: odd(p1x) },
+              { value: "Home/Away", odd: odd(p12) },
+              { value: "Draw/Away", odd: odd(px2) },
+            ],
+          },
+          {
+            id: 2,
+            name: "Draw No Bet",
+            values: [
+              { value: "Home", odd: odd(dnbH) },
+              { value: "Away", odd: odd(dnbA) },
+            ],
+          },
+          {
+            id: 8,
+            name: "Both Teams Score",
+            values: [
+              { value: "Yes", odd: odd(pBtts) },
+              { value: "No", odd: odd(1 - pBtts) },
+            ],
+          },
+          {
+            id: 5,
+            name: "Goals Over/Under",
+            values: [
+              { value: "Over 0.5", odd: odd(pOver(lambdaTotal, 0)) },
+              { value: "Under 0.5", odd: odd(1 - pOver(lambdaTotal, 0)) },
+              { value: "Over 1.5", odd: odd(pOver(lambdaTotal, 1)) },
+              { value: "Under 1.5", odd: odd(1 - pOver(lambdaTotal, 1)) },
+              { value: "Over 2.5", odd: odd(pOver(lambdaTotal, 2)) },
+              { value: "Under 2.5", odd: odd(1 - pOver(lambdaTotal, 2)) },
+              { value: "Over 3.5", odd: odd(pOver(lambdaTotal, 3)) },
+              { value: "Under 3.5", odd: odd(1 - pOver(lambdaTotal, 3)) },
+              { value: "Over 4.5", odd: odd(pOver(lambdaTotal, 4)) },
+              { value: "Under 4.5", odd: odd(1 - pOver(lambdaTotal, 4)) },
+            ],
+          },
+          {
+            id: 16,
+            name: "Total - Home",
+            values: [
+              { value: "Over 0.5", odd: odd(pOver(lambdaH, 0)) },
+              { value: "Under 0.5", odd: odd(1 - pOver(lambdaH, 0)) },
+              { value: "Over 1.5", odd: odd(pOver(lambdaH, 1)) },
+              { value: "Under 1.5", odd: odd(1 - pOver(lambdaH, 1)) },
+              { value: "Over 2.5", odd: odd(pOver(lambdaH, 2)) },
+              { value: "Under 2.5", odd: odd(1 - pOver(lambdaH, 2)) },
+            ],
+          },
+          {
+            id: 17,
+            name: "Total - Away",
+            values: [
+              { value: "Over 0.5", odd: odd(pOver(lambdaA, 0)) },
+              { value: "Under 0.5", odd: odd(1 - pOver(lambdaA, 0)) },
+              { value: "Over 1.5", odd: odd(pOver(lambdaA, 1)) },
+              { value: "Under 1.5", odd: odd(1 - pOver(lambdaA, 1)) },
+              { value: "Over 2.5", odd: odd(pOver(lambdaA, 2)) },
+              { value: "Under 2.5", odd: odd(1 - pOver(lambdaA, 2)) },
+            ],
+          },
+          {
+            id: 13,
+            name: "First Half Winner",
+            values: [
+              { value: "Home", odd: odd(htH) },
+              { value: "Draw", odd: odd(htD) },
+              { value: "Away", odd: odd(htA) },
+            ],
+          },
+          {
+            id: 6,
+            name: "Goals Over/Under First Half",
+            values: [
+              { value: "Over 0.5", odd: odd(pOver(lambdaTotal * 0.45, 0)) },
+              { value: "Under 0.5", odd: odd(1 - pOver(lambdaTotal * 0.45, 0)) },
+              { value: "Over 1.5", odd: odd(pOver(lambdaTotal * 0.45, 1)) },
+              { value: "Under 1.5", odd: odd(1 - pOver(lambdaTotal * 0.45, 1)) },
+            ],
+          },
+          {
+            id: 4,
+            name: "Asian Handicap",
+            values: [
+              { value: "Home -0.5", odd: odd(ph) },
+              { value: "Away +0.5", odd: odd(px2) },
+              { value: "Home +0.5", odd: odd(p1x) },
+              { value: "Away -0.5", odd: odd(pa) },
+              { value: "Home 0", odd: odd(dnbH) },
+              { value: "Away 0", odd: odd(dnbA) },
+            ],
+          },
+          {
+            id: 27,
+            name: "Clean Sheet - Home",
+            values: [
+              { value: "Yes", odd: odd(pA0) },
+              { value: "No", odd: odd(1 - pA0) },
+            ],
+          },
+          {
+            id: 28,
+            name: "Clean Sheet - Away",
+            values: [
+              { value: "Yes", odd: odd(pH0) },
+              { value: "No", odd: odd(1 - pH0) },
+            ],
+          },
+          {
+            id: 21,
+            name: "Odd/Even",
+            values: [
+              { value: "Odd", odd: "1.90" },
+              { value: "Even", odd: "1.90" },
+            ],
+          },
+        ];
+      };
+
       for (const { fixtures } of leaguesWithNext) {
         for (const fix of fixtures) {
           if (liveIdsNow.has(String(fix.fixture.id))) continue;
+          const kickoffMs = new Date(fix.fixture.date).getTime();
+          if (kickoffMs > fortyDaysOutMs) continue;
+
           const po = preOddsByFixId.get(fix.fixture.id);
           const primaryBookie = pickBestBookmaker(po);
-          // Only upsert fixtures that have real open bookmaker markets so every listed match has clickable odds
-          if (!primaryBookie?.bets?.length) continue;
+          const hasRealBookieOdds = Boolean(primaryBookie?.bets?.length);
+
+          if (!hasRealBookieOdds && !EARLY_OPENING_LEAGUE_IDS.has(fix.league.id)) {
+            continue;
+          }
 
           const up = await upsertFixture(fix);
           if (!syncedUpcomingIds.has(fix.fixture.id)) {
@@ -1442,13 +2176,39 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
             upcomingSynced += 1;
           }
 
+          const betsToUpsert = hasRealBookieOdds
+            ? primaryBookie!.bets
+            : buildEarlyOpeningBets(fix.fixture.id);
+          const sourceLabel = hasRealBookieOdds
+            ? `api-football-${primaryBookie!.name}`
+            : "early-opening-line";
+
           marketsUpserted += await upsertMarketsForMatch(
             up.matchId,
             up.homeName,
             up.awayName,
-            primaryBookie.bets,
-            `api-football-${primaryBookie.name}`
+            betsToUpsert,
+            sourceLabel
           );
+
+          // Optional SportsGameOdds v2 sharp-bookmaker enrichment for unlocked leagues
+          // (UEFA_CHAMPIONS_LEAGUE, MLS by default; expandable via SPORTS_GAME_ODDS_LEAGUES).
+          const sgoLeague = mapApiFootballLeagueToSgo(fix.league.id);
+          if (sgoLeague) {
+            const sgoEvents = await fetchSportsGameOddsForLeague(sgoLeague);
+            const matchedSgo = findMatchingSgoEvent(
+              sgoEvents,
+              up.homeName,
+              up.awayName,
+              fix.fixture.date
+            );
+            if (matchedSgo) {
+              const sgoMarkets = mapSgoEventToMarkets(matchedSgo, up.homeName, up.awayName);
+              if (sgoMarkets.length > 0) {
+                await upsertMappedMarketsForMatch(up.matchId, sgoMarkets, "sportsgameodds-v2");
+              }
+            }
+          }
         }
       }
 
@@ -1519,6 +2279,9 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
     }
 
     syncThrottle.__lastApiFootballLiveSyncAt = Date.now();
+    if (!options?.liveOnly) {
+      syncThrottle.__lastApiFootballFullSyncAt = Date.now();
+    }
     return {
       liveFixturesSynced: liveSynced,
       upcomingFixturesSynced: upcomingSynced,
@@ -1536,8 +2299,27 @@ export async function syncApiFootballFull(options?: { liveOnly?: boolean }): Pro
 }
 
 /**
- * Throttled refresh called by SSE stream when API-Football is active
- * (at most once every 30 seconds while a client tab is connected -> safe under 7,500 Pro daily quota).
+ * Non-blocking trigger so a freshly booted server automatically syncs upcoming fixtures + odds.
+ */
+export function ensureUpcomingSyncedInBackground(): void {
+  if (
+    process.env.SPORTS_DATA_PROVIDER !== "api-football" ||
+    !process.env.API_FOOTBALL_KEY?.trim()
+  ) {
+    return;
+  }
+  const lastFull = syncThrottle.__lastApiFootballFullSyncAt || 0;
+  if (Date.now() - lastFull < 30 * 60_000) return;
+  if (syncThrottle.__apiFootballSyncInFlight) return;
+  void syncApiFootballFull({ liveOnly: false }).catch((err) => {
+    console.error("[api-football background upcoming sync]", err);
+  });
+}
+
+/**
+ * Throttled refresh called by SSE stream when API-Football is active:
+ * - Runs a full upcoming + live + settlement sync automatically on boot and every 30 minutes.
+ * - Runs a fast live-only odds & score refresh every 30 seconds in between.
  */
 export async function maybeRefreshApiFootballLive(): Promise<boolean> {
   if (
@@ -1546,8 +2328,20 @@ export async function maybeRefreshApiFootballLive(): Promise<boolean> {
   ) {
     return false;
   }
+  const now = Date.now();
+  const lastFull = syncThrottle.__lastApiFootballFullSyncAt || 0;
+  if (now - lastFull >= 30 * 60_000) {
+    try {
+      await syncApiFootballFull({ liveOnly: false });
+      return true;
+    } catch (err) {
+      console.error("[api-football full refresh]", err);
+      return false;
+    }
+  }
+
   const last = syncThrottle.__lastApiFootballLiveSyncAt || 0;
-  if (Date.now() - last < 30_000) return false;
+  if (now - last < 30_000) return false;
   try {
     await syncApiFootballFull({ liveOnly: true });
     return true;

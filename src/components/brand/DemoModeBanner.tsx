@@ -10,7 +10,7 @@ import { useOptionalAuth } from "@/context/AuthContext";
  */
 export function DemoModeBanner() {
   const auth = useOptionalAuth();
-  if (auth?.user?.wallet.walletType !== "demo") return null;
+  if (auth?.user?.wallet.walletType !== "demo" || auth?.user?.isPartnerDemo) return null;
 
   return (
     <div className="w-full border-b border-white/5 bg-[#06141C] px-3 py-1 text-[10px] font-medium text-[#9BB7C7]">

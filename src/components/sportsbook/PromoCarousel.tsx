@@ -104,7 +104,7 @@ export function PromoCarousel() {
         }}
       >
         <div
-          className="flex h-[204px] transition-transform duration-700 ease-out sm:h-[246px]"
+          className="flex h-[184px] transition-transform duration-700 ease-out sm:h-[246px]"
           style={{ transform: `translateX(-${index * 100}%)` }}
         >
           {SLIDES.map((slide, slideIdx) => (
@@ -130,16 +130,16 @@ export function PromoCarousel() {
                 className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/45 to-transparent"
               />
 
-              <div className="relative z-10 flex h-full max-w-[62%] flex-col justify-center px-5 pb-7 pt-5 sm:max-w-[54%] sm:px-7">
-                <h1 className="text-xl leading-[0.98] font-black tracking-tight text-white uppercase drop-shadow-sm sm:text-[32px]">
+              <div className="relative z-10 flex h-full max-w-[58%] flex-col justify-center px-4 pb-7 pt-4 sm:max-w-[54%] sm:px-7">
+                <h1 className="text-[26px] leading-[0.94] font-black tracking-tight text-white uppercase drop-shadow-sm sm:text-[32px]">
                   <span className="block">{slide.titleLine1}</span>
                   <span className="block font-bold text-white/95">{slide.titleLine2}</span>
                 </h1>
-                <p className="mt-2 line-clamp-2 text-[11px] font-medium leading-snug text-white/80 sm:text-xs">
+                <p className="mt-2 hidden line-clamp-2 text-xs font-medium leading-snug text-white/80 sm:block">
                   {slide.subtitle}
                 </p>
-                <div className="mt-3.5">
-                  <span className="inline-flex items-center rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#081622] shadow-md transition hover:bg-white/90 sm:px-5">
+                <div className="mt-3.5 hidden sm:block">
+                  <span className="inline-flex items-center rounded-xl bg-white px-5 py-2 text-xs font-extrabold text-[#081622] shadow-md transition hover:bg-white/90">
                     {slide.cta}
                   </span>
                 </div>
@@ -182,8 +182,8 @@ export function PromoCarousel() {
         </div>
       </section>
 
-      {/* Right: 2 Stacked Photographic Feature Cards (Luxury Car + Luxury Gift Box) */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-1 lg:grid-rows-2">
+      {/* Right: 2 Stacked Photographic Feature Cards (Desktop only — keeps mobile hero clean like reference) */}
+      <div className="hidden gap-3 lg:grid lg:grid-cols-1 lg:grid-rows-2">
         <Link
           href="/promotions"
           className="group relative flex min-h-[104px] items-center overflow-hidden rounded-2xl border border-white/10 bg-[#142322] p-3.5 shadow-lg transition hover:border-white/25 sm:p-4 lg:min-h-0"

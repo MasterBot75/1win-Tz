@@ -66,7 +66,7 @@ export const dictionaries = {
       oddsChanged: "Odds changed — confirm to proceed",
       loginToBet: "Log in to place demo bets",
       demoCreditsOnly: "DEMO CREDITS — NO REAL MONEY",
-      minStakeHint: "Min TZS 500 · Max TZS 5,000,000",
+      minStakeHint: "Min TZS 260 · Max TZS 5,000,000",
     },
     casino: {
       title: "1WIN TZ Casino",
@@ -151,7 +151,7 @@ export const dictionaries = {
       oddsChanged: "Odds zimebadilika — thibitisha kuendelea",
       loginToBet: "Ingia ili kuweka mikeka ya demo",
       demoCreditsOnly: "SALIO LA MAJARIBIO — HAKUNA PESA HALISI",
-      minStakeHint: "Kiwango cha chini TZS 500 · Juu TZS 5,000,000",
+      minStakeHint: "Kiwango cha chini TZS 260 · Juu TZS 5,000,000",
     },
     casino: {
       title: "Kasino ya 1WIN TZ",

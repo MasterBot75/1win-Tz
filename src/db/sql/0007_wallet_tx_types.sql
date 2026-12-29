@@ -17,5 +17,8 @@ ALTER TABLE wallet_transactions
     'bonus_credit',
     'bet_stake',
     'bet_payout',
-    'bet_void_refund'
+    'bet_void_refund',
+    'bet_cashout',
+    'manager_demo_recharge',
+    'affiliate_payout'
   ));

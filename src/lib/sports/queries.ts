@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, or } from "drizzle-orm";
 import { ensureDatabaseReady } from "@/db";
 import {
   competitions,
@@ -20,6 +20,7 @@ import type {
   SelectionStatus,
 } from "@/types/sportsbook";
 import { getActiveSportsProviderStatus } from "@/lib/providers/sports";
+import { ensureUpcomingSyncedInBackground } from "@/lib/providers/sports/sync-service";
 
 export async function getCompetitionsList(): Promise<CompetitionDTO[]> {
   const db = await ensureDatabaseReady();
@@ -42,13 +43,28 @@ export async function getCompetitionsList(): Promise<CompetitionDTO[]> {
     .orderBy(asc(competitions.priority), asc(competitions.name));
 
   const usingRealFeed = getActiveSportsProviderStatus().usingRealFeed;
+  const nowMs = Date.now();
+  const scheduledCutoff = new Date(nowMs - 2 * 60 * 1000);
+  const liveUpdatedCutoff = new Date(nowMs - 10 * 60 * 1000);
+  const liveKickoffCutoff = new Date(nowMs - 165 * 60 * 1000);
+  const liveFreshCondition = and(
+    inArray(matches.status, ["live", "halftime"]),
+    or(
+      eq(matches.isDemoData, true),
+      and(gte(matches.updatedAt, liveUpdatedCutoff), gte(matches.kickoffAt, liveKickoffCutoff))
+    )
+  );
+  const activeVisibilityCondition = or(
+    liveFreshCondition,
+    and(eq(matches.status, "scheduled"), gte(matches.kickoffAt, scheduledCutoff))
+  );
   const allMatches = await db
     .select({ id: matches.id, competitionId: matches.competitionId, status: matches.status })
     .from(matches)
     .where(
       usingRealFeed
-        ? and(inArray(matches.status, ["scheduled", "live", "halftime"]), eq(matches.isDemoData, false))
-        : inArray(matches.status, ["scheduled", "live", "halftime"])
+        ? and(activeVisibilityCondition, eq(matches.isDemoData, false))
+        : activeVisibilityCondition
     );
 
   const matchIds = allMatches.map((m) => m.id);
@@ -98,12 +114,28 @@ export async function getMatches(options: MatchQueryOptions = {}): Promise<Match
   if (usingRealFeed && !options.includeDemoData) {
     conditions.push(eq(matches.isDemoData, false));
   }
+  const nowMs = Date.now();
+  const scheduledCutoff = new Date(nowMs - 2 * 60 * 1000);
+  const liveUpdatedCutoff = new Date(nowMs - 10 * 60 * 1000);
+  const liveKickoffCutoff = new Date(nowMs - 165 * 60 * 1000);
+  const liveFreshCondition = and(
+    inArray(matches.status, ["live", "halftime"]),
+    or(
+      eq(matches.isDemoData, true),
+      and(gte(matches.updatedAt, liveUpdatedCutoff), gte(matches.kickoffAt, liveKickoffCutoff))
+    )
+  );
   if (options.status === "live") {
-    conditions.push(or(eq(matches.status, "live"), eq(matches.status, "halftime")));
+    conditions.push(liveFreshCondition);
   } else if (options.status === "upcoming") {
-    conditions.push(eq(matches.status, "scheduled"));
+    conditions.push(and(eq(matches.status, "scheduled"), gte(matches.kickoffAt, scheduledCutoff)));
   } else if (options.status === "active") {
-    conditions.push(inArray(matches.status, ["live", "halftime", "scheduled"]));
+    conditions.push(
+      or(
+        liveFreshCondition,
+        and(eq(matches.status, "scheduled"), gte(matches.kickoffAt, scheduledCutoff))
+      )
+    );
   } else if (options.status === "finished") {
     conditions.push(eq(matches.status, "finished"));
   }
@@ -130,6 +162,16 @@ export async function getMatches(options: MatchQueryOptions = {}): Promise<Match
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(asc(matches.kickoffAt))
     .limit(options.limit ?? 1000);
+
+  if (
+    usingRealFeed &&
+    (options.status === "upcoming" || options.status === "active" || !options.status)
+  ) {
+    const hasScheduled = matchRows.some((m) => m.status === "scheduled");
+    if (!hasScheduled) {
+      ensureUpcomingSyncedInBackground();
+    }
+  }
 
   if (matchRows.length === 0) return [];
 
@@ -348,6 +390,12 @@ export async function getMatchById(matchId: number): Promise<MatchDTO | null> {
     selByMarket.set(s.marketId, arr);
   }
 
+  const isStaleGhostLive =
+    !m.isDemoData &&
+    (m.status === "live" || m.status === "halftime") &&
+    (Date.now() - m.updatedAt.getTime() > 10 * 60 * 1000 ||
+      Date.now() - m.kickoffAt.getTime() > 165 * 60 * 1000);
+
   return {
     id: m.id,
     competition: comp,
@@ -368,8 +416,8 @@ export async function getMatchById(matchId: number): Promise<MatchDTO | null> {
       logoUrl: away.logoUrl,
     },
     kickoffAt: m.kickoffAt.toISOString(),
-    status: m.status as MatchStatus,
-    clockMinute: m.clockMinute,
+    status: (isStaleGhostLive ? "finished" : m.status) as MatchStatus,
+    clockMinute: isStaleGhostLive ? 90 : m.clockMinute,
     homeScore: m.homeScore,
     awayScore: m.awayScore,
     htHomeScore: m.htHomeScore,
@@ -393,7 +441,7 @@ export async function getMatchById(matchId: number): Promise<MatchDTO | null> {
       marketKey: mk.marketKey,
       name: mk.name,
       category: mk.category,
-      status: mk.status as MarketStatus,
+      status: (isStaleGhostLive ? "suspended" : mk.status) as MarketStatus,
       displayOrder: mk.displayOrder,
       selections: (selByMarket.get(mk.id) || []).map((s) => ({
         id: s.id,

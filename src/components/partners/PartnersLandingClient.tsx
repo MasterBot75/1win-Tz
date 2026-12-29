@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   Flame,
@@ -24,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand/BrandLogo";
-import { EastAfricaFlagSvg, MobileMoneyLogo } from "@/components/payments/MobileMoneyLogos";
+import { MobileMoneyLogo } from "@/components/payments/MobileMoneyLogos";
 import { SlidePuzzleModal } from "@/components/partners/SlidePuzzleModal";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
@@ -237,11 +238,19 @@ export function PartnersLandingClient() {
   const [puzzleOpen, setPuzzleOpen] = useState(false);
   const [postPuzzleLoading, setPostPuzzleLoading] = useState(false);
 
-  // Bottom White Sign Up Card state (Name, Email & Password)
+  // Bottom White Sign Up Card state
   const [commissionModel, setCommissionModel] = useState<AffiliateCommissionModel>("revshare");
+  const [modelHint, setModelHint] = useState<"revshare" | "cpa" | null>(null);
   const [companyName, setCompanyName] = useState("");
   const [email, setEmail] = useState("");
   const [countryCode, setCountryCode] = useState<"TZ" | "KE" | "UG">("TZ");
+  const [countryMenuOpen, setCountryMenuOpen] = useState(false);
+  const [phoneLocal, setPhoneLocal] = useState("");
+  const [messengerType, setMessengerType] = useState<"telegram" | "whatsapp" | "skype">("telegram");
+  const [messengerMenuOpen, setMessengerMenuOpen] = useState(false);
+  const [messengerHandle, setMessengerHandle] = useState("");
+  const [experience, setExperience] = useState<string>("");
+  const [experienceOpen, setExperienceOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -249,15 +258,13 @@ export function PartnersLandingClient() {
 
   useEffect(() => {
     if (!user) return;
-    setEmail(user.email);
-    if (!companyName) setCompanyName(user.username);
-    fetch("/api/affiliates/me", { cache: "no-store" })
+    fetch("/api/affiliates/me", { cache: "no-store", credentials: "include" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { enrolled?: boolean } | null) => {
         if (d?.enrolled) setEnrolled(true);
       })
       .catch(() => {});
-  }, [user, companyName]);
+  }, [user]);
 
   const selectedCountry = COUNTRY_META[countryCode];
 
@@ -321,6 +328,13 @@ export function PartnersLandingClient() {
     setSubmitting(true);
 
     try {
+      const cleanDigits = phoneLocal.replace(/[^0-9]/g, "").replace(/^0+/, "");
+      const fullPhone = cleanDigits
+        ? cleanDigits.startsWith(selectedCountry.dial.slice(1))
+          ? `+${cleanDigits}`
+          : `${selectedCountry.dial}${cleanDigits}`
+        : "";
+
       if (!user) {
         if (!email.trim() || password.length < 8) {
           setError("Enter a valid email and password (at least 8 characters).");
@@ -329,9 +343,11 @@ export function PartnersLandingClient() {
         }
         const regRes = await fetch("/api/auth/register", {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             fullName: companyName.trim() || undefined,
+            phone: fullPhone || undefined,
             country: countryCode,
             currency: countryCode === "KE" ? "KES" : countryCode === "UG" ? "UGX" : "TZS",
             email: email.trim(),
@@ -348,16 +364,33 @@ export function PartnersLandingClient() {
         await refreshUser();
       }
 
+      const validTrafficSources = [
+        "social_media",
+        "telegram_whatsapp",
+        "youtube_tiktok",
+        "website_seo",
+        "paid_ads",
+        "tipster_community",
+      ] as const;
+      const mappedTraffic = (validTrafficSources as readonly string[]).includes(experience)
+        ? experience
+        : "social_media";
+      const contactTag = messengerHandle.trim()
+        ? `${messengerType}:${messengerHandle.trim()}`
+        : undefined;
+
       const appRes = await fetch("/api/affiliates/apply", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           companyName: companyName.trim() || email.split("@")[0] || "1WIN Partner",
+          websiteUrl: contactTag,
           countryCode,
-          trafficSource: "social_media",
+          trafficSource: mappedTraffic,
           commissionModel,
           payoutMethod: selectedCountry.method,
-          payoutAccount: "",
+          payoutAccount: fullPhone,
         }),
       });
       const appData = await appRes.json();
@@ -382,7 +415,7 @@ export function PartnersLandingClient() {
         <div className="mx-auto flex h-[76px] max-w-[1200px] items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-9">
             <Link href="/partners" className="flex flex-col items-start leading-none">
-              <BrandLogo variant="compact" className="h-[22px]" />
+              <BrandLogo variant="compact" hideFlag className="h-[22px]" />
               <span className="mt-1 rounded-[3px] bg-white px-1.5 py-[1.5px] text-[8px] font-black tracking-[0.11em] text-[#070A12] uppercase">
                 PARTNERS
               </span>
@@ -441,17 +474,15 @@ export function PartnersLandingClient() {
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
 
-            {/* Desktop Country / Language Flag Switcher (TZ / KE / UG) */}
+            {/* Desktop Region Code Switcher (TZ / KE / UG - no country flags) */}
             <div className="relative hidden lg:block">
               <button
                 type="button"
                 onClick={() => setHeaderGeoOpen((v) => !v)}
                 aria-label="Select East Africa region"
-                className="flex items-center gap-1.5 rounded-full px-1.5 py-1 text-white/75 transition hover:text-white"
+                className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs font-semibold text-white/85 transition hover:border-white/25 hover:text-white"
               >
-                <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full ring-1 ring-white/20">
-                  <EastAfricaFlagSvg country={countryCode} className="h-6 w-8" />
-                </span>
+                <span>{countryCode}</span>
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
 
@@ -472,10 +503,7 @@ export function PartnersLandingClient() {
                           : "text-white/80 hover:bg-white/10"
                       )}
                     >
-                      <span className="flex items-center gap-2">
-                        <EastAfricaFlagSvg country={code} className="h-3.5 w-5" />
-                        <span>{COUNTRY_META[code].name}</span>
-                      </span>
+                      <span>{COUNTRY_META[code].name}</span>
                       <span className="text-[10px] opacity-75">{COUNTRY_META[code].dial}</span>
                     </button>
                   ))}
@@ -515,11 +543,10 @@ export function PartnersLandingClient() {
                     type="button"
                     onClick={() => setCountryCode(code)}
                     className={cn(
-                      "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition",
+                      "flex items-center rounded-lg px-2.5 py-1.5 text-xs font-semibold transition",
                       countryCode === code ? "bg-[#1E6FFF] text-white" : "bg-white/[0.06] text-white/75"
                     )}
                   >
-                    <EastAfricaFlagSvg country={code} className="h-3 w-4" />
                     <span>{code}</span>
                   </button>
                 ))}
@@ -616,11 +643,12 @@ export function PartnersLandingClient() {
               </p>
             </button>
 
-            {/* Floating Tilted Card 2: CPA (Exact Font Size & Soft Blue Glow Border) */}
+            {/* Floating Tilted Card 2: CPA (Registration Closed — selects RevShare notice) */}
             <button
               type="button"
               onClick={() => {
-                setCommissionModel("cpa");
+                setCommissionModel("revshare");
+                setModelHint("cpa");
                 document.getElementById("signup")?.scrollIntoView({ behavior: "smooth" });
               }}
               className="partner-float-2 absolute bottom-[40px] left-12 z-20 w-[192px] rounded-[22px] bg-white px-6 py-4.5 text-left shadow-[0_24px_55px_rgba(0,0,0,0.58)] ring-[2.5px] ring-[#BFDBFE]/80 transition hover:scale-105 sm:bottom-[52px] sm:left-16 sm:w-[224px] sm:px-7 sm:py-5"
@@ -629,7 +657,7 @@ export function PartnersLandingClient() {
                 CPA
               </p>
               <p className="mt-1 text-[14px] font-medium text-[#64748B] sm:text-[16px]">
-                up to TZS 50,000
+                Currently closed
               </p>
             </button>
 
@@ -653,7 +681,7 @@ export function PartnersLandingClient() {
 
                   {/* 1WIN TZ Header Bar */}
                   <div className="mt-1.5 flex items-center justify-between">
-                    <BrandLogo variant="compact" className="h-3.5 sm:h-4" />
+                    <BrandLogo variant="compact" hideFlag className="h-3.5 sm:h-4" />
                     <div className="flex items-center gap-1">
                       <span className="rounded bg-[#1E293B] px-1.5 py-0.5 text-[6px] font-bold text-white sm:text-[7px]">
                         Login
@@ -902,7 +930,7 @@ export function PartnersLandingClient() {
                 {/* Peeking Dark Phone Bottom-Right */}
                 <div className="relative mx-auto w-[195px] translate-y-2 rounded-t-[26px] border-x-[5px] border-t-[5px] border-[#1E2534] bg-[#081922] px-3 pt-3 pb-4 shadow-2xl">
                   <div className="flex items-center justify-between">
-                    <BrandLogo variant="compact" className="h-4" />
+                    <BrandLogo variant="compact" hideFlag className="h-4" />
                     <span className="rounded bg-[#1ED760] px-1.5 py-0.5 text-[7px] font-black text-[#081922]">
                       LIVE
                     </span>
@@ -1099,15 +1127,9 @@ export function PartnersLandingClient() {
 
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
                 <div className="flex items-center gap-3">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B1220]">
-                    <EastAfricaFlagSvg country="TZ" className="h-3.5 w-5" /> Tanzania
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B1220]">
-                    <EastAfricaFlagSvg country="KE" className="h-3.5 w-5" /> Kenya
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B1220]">
-                    <EastAfricaFlagSvg country="UG" className="h-3.5 w-5" /> Uganda
-                  </span>
+                  <span className="font-bold text-[#0B1220]">Tanzania</span>
+                  <span className="font-bold text-[#0B1220]">Kenya</span>
+                  <span className="font-bold text-[#0B1220]">Uganda</span>
                 </div>
                 <p className="text-[10.5px] text-[#94A3B8]">
                   *Active GEOs: TZ, KE &amp; UG. Check with your manager for expansion GEOs.
@@ -1178,7 +1200,7 @@ export function PartnersLandingClient() {
               {/* Landscape Tablet Frame */}
               <div className="overflow-hidden rounded-[26px] border-[6px] border-[#1F2636] bg-[#081922] p-4 shadow-[0_32px_90px_rgba(0,0,0,0.75)] ring-1 ring-white/15 sm:p-5">
                 <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <BrandLogo variant="compact" className="h-5" />
+                  <BrandLogo variant="compact" hideFlag className="h-5" />
                   <div className="hidden items-center gap-2 text-[10px] font-bold text-[#8EA8B8] sm:flex">
                     <span className={cn("rounded-lg px-2.5 py-1", activeProduct === "casino" ? "bg-[#163648] text-white" : "")}>
                       Casino
@@ -1250,7 +1272,7 @@ export function PartnersLandingClient() {
               <div className="mt-4 hidden w-[176px] overflow-hidden rounded-[28px] border-[5px] border-[#252E42] bg-[#081922] p-3 shadow-[0_24px_65px_rgba(0,0,0,0.85)] ring-1 ring-white/15 sm:absolute sm:bottom-0 sm:left-0 sm:mt-0 sm:block">
                 <div className="mx-auto mb-2 h-2.5 w-12 rounded-full bg-black" />
                 <div className="flex items-center justify-between">
-                  <BrandLogo variant="compact" className="h-4" />
+                  <BrandLogo variant="compact" hideFlag className="h-4" />
                   <span className="rounded bg-[#0075FF] px-1.5 py-0.5 text-[7px] font-black text-white">
                     TZS
                   </span>
@@ -1509,7 +1531,7 @@ export function PartnersLandingClient() {
             <div className="flex flex-col justify-between space-y-12 pt-2">
               <div className="space-y-5">
                 <div className="flex flex-col items-start leading-none">
-                  <BrandLogo variant="compact" className="h-7" />
+                  <BrandLogo variant="compact" hideFlag className="h-7" />
                   <span className="mt-1 rounded-[3px] bg-white px-1.5 py-[1.5px] text-[8.5px] font-black tracking-[0.11em] text-[#070A12] uppercase">
                     PARTNERS
                   </span>
@@ -1552,11 +1574,11 @@ export function PartnersLandingClient() {
               </div>
             </div>
 
-            {/* Right Crisp White Floating Sign Up Card (Exact 00:20–00:26!) */}
-            <div className="rounded-[26px] bg-white p-6 text-[#0B1220] shadow-[0_28px_80px_rgba(0,0,0,0.65)] sm:p-7">
+            {/* Right Crisp White Floating Sign Up Card (Exact 1win Partners Reference) */}
+            <div className="rounded-[24px] bg-white p-5 text-[#111827] shadow-[0_24px_70px_rgba(0,0,0,0.55)] sm:p-7">
               <div className="text-center">
-                <h3 className="text-[20px] font-black text-[#0B1220]">Sign up</h3>
-                <p className="mt-1 text-xs text-[#64748B]">
+                <h3 className="text-[22px] font-bold tracking-tight text-[#111827]">Sign up</h3>
+                <p className="mt-1 text-[13.5px] text-[#6B7280]">
                   Already have an account?{" "}
                   <button
                     type="button"
@@ -1568,7 +1590,7 @@ export function PartnersLandingClient() {
                         setLoginOpen(true);
                       }
                     }}
-                    className="font-bold text-[#1E6FFF] hover:underline"
+                    className="font-medium text-[#2563EB] hover:underline"
                   >
                     {enrolled ? "Open Dashboard" : "Log in"}
                   </button>
@@ -1577,12 +1599,12 @@ export function PartnersLandingClient() {
 
               {enrolled ? (
                 <div className="mt-6 space-y-4 rounded-2xl bg-emerald-50 p-5 text-center">
-                  <p className="text-sm font-black text-emerald-800">
+                  <p className="text-sm font-bold text-emerald-800">
                     Your Partner Account is Active!
                   </p>
                   <Link
                     href="/partners/dashboard"
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#1E6FFF] py-3 text-xs font-black text-white hover:bg-[#3B82F6]"
+                    className="inline-flex h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] text-[15px] font-semibold text-white transition hover:bg-[#1D4ED8]"
                   >
                     <span>Open Partner Dashboard</span>
                     <ArrowRight className="h-4 w-4" />
@@ -1590,74 +1612,239 @@ export function PartnersLandingClient() {
                 </div>
               ) : (
                 <form onSubmit={handlePartnerSignup} className="mt-5 space-y-3">
-                  {/* Exact Radio Pill Selector: RevShare | CPA | Hybrid */}
-                  <div className="grid grid-cols-3 gap-1.5 rounded-full bg-[#F1F5F9] p-1">
+                  {/* 2-Column Radio Pill Selector: RevShare (Open) | CPA (Blocked/Closed) */}
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#EFF1F5] p-1">
                     {(
                       [
-                        { key: "revshare", label: "RevShare" },
-                        { key: "cpa", label: "CPA" },
-                        { key: "hybrid", label: "Hybrid" },
+                        { key: "revshare", label: "RevShare", disabled: false },
+                        { key: "cpa", label: "CPA (Closed)", disabled: true },
                       ] as const
                     ).map((m) => {
-                      const active = commissionModel === m.key;
+                      const active = !m.disabled && commissionModel === m.key;
                       return (
-                        <button
+                        <div
                           key={m.key}
-                          type="button"
-                          onClick={() => setCommissionModel(m.key)}
+                          onClick={() => {
+                            if (m.disabled) {
+                              setCommissionModel("revshare");
+                              setModelHint("cpa");
+                              return;
+                            }
+                            setCommissionModel(m.key);
+                          }}
+                          role="button"
+                          aria-disabled={m.disabled}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              if (m.disabled) {
+                                setCommissionModel("revshare");
+                                setModelHint("cpa");
+                                return;
+                              }
+                              setCommissionModel(m.key);
+                            }
+                          }}
                           className={cn(
-                            "flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-extrabold transition",
-                            active
-                              ? "bg-[#1E6FFF] text-white shadow-[0_4px_14px_rgba(30,111,255,0.4)]"
-                              : "text-[#64748B] hover:text-[#0B1220]"
+                            "flex h-[44px] items-center justify-between rounded-[10px] px-3 transition select-none",
+                            m.disabled
+                              ? "cursor-not-allowed bg-[#E5E7EB] text-[#6B7280] opacity-80"
+                              : active
+                              ? "cursor-pointer bg-[#2563EB] text-white"
+                              : "cursor-pointer bg-transparent text-[#111827] hover:bg-black/[0.03]"
                           )}
                         >
-                          <span
+                          <span className="flex items-center gap-2">
+                            <span className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-white">
+                              {active && (
+                                <span className="h-[9px] w-[9px] rounded-full bg-[#2563EB]" />
+                              )}
+                            </span>
+                            <span className="text-[13.5px] font-medium whitespace-nowrap">
+                              {m.label}
+                            </span>
+                          </span>
+
+                          <button
+                            type="button"
+                            aria-label={`About ${m.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setModelHint((cur) => (cur === m.key ? null : m.key));
+                            }}
                             className={cn(
-                              "flex h-3.5 w-3.5 items-center justify-center rounded-full border",
-                              active ? "border-white bg-white/25" : "border-slate-300"
+                              "flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-white text-[11px] font-bold transition",
+                              active ? "text-[#2563EB]" : "text-[#9CA3AF] hover:text-[#374151]"
                             )}
                           >
-                            {active && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
-                          </span>
-                          <span>{m.label}</span>
-                        </button>
+                            ?
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
 
-                  {/* Name */}
-                  <div className="relative">
-                    <User className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  {modelHint && (
+                    <div className="rounded-xl bg-[#F3F6FA] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#4B5563]">
+                      {modelHint === "revshare"
+                        ? "RevShare pays 50% (up to 60%) lifetime revenue share from Net Gaming Revenue of every player you refer."
+                        : "CPA registration is currently closed. New partners can register under RevShare (50%) only."}
+                    </div>
+                  )}
+
+                  {/* 1. Name */}
+                  <div className="flex h-[48px] items-center rounded-xl bg-[#EEF1F5] px-3.5 transition focus-within:bg-[#E7EBF1] focus-within:ring-1 focus-within:ring-[#2563EB]">
+                    <User className="mr-3 h-[18px] w-[18px] shrink-0 text-[#9CA3AF]" />
                     <input
                       type="text"
                       required
                       minLength={2}
+                      autoComplete="off"
                       value={companyName}
                       onChange={(e) => setCompanyName(e.target.value)}
                       placeholder="Name"
-                      className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] py-3 pr-3.5 pl-10 text-[13px] font-medium text-[#0B1220] placeholder-slate-400 outline-none focus:border-[#1E6FFF] focus:bg-white"
+                      className="h-full w-full bg-transparent text-[14.5px] font-normal text-[#111827] placeholder-[#9CA3AF] outline-none"
                     />
                   </div>
 
-                  {/* Email */}
-                  <div className="relative">
-                    <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  {/* 2. Email */}
+                  <div className="flex h-[48px] items-center rounded-xl bg-[#EEF1F5] px-3.5 transition focus-within:bg-[#E7EBF1] focus-within:ring-1 focus-within:ring-[#2563EB]">
+                    <Mail className="mr-3 h-[18px] w-[18px] shrink-0 text-[#9CA3AF]" />
                     <input
                       type="email"
                       required
+                      autoComplete="off"
                       value={email}
-                      disabled={Boolean(user)}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Email"
-                      className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] py-3 pr-3.5 pl-10 text-[13px] font-medium text-[#0B1220] placeholder-slate-400 outline-none focus:border-[#1E6FFF] focus:bg-white disabled:opacity-70"
+                      className="h-full w-full bg-transparent text-[14.5px] font-normal text-[#111827] placeholder-[#9CA3AF] outline-none"
                     />
                   </div>
 
-                  {/* Password */}
+                  {/* 3. Phone with Dial Code Pill (TZ / KE / UG - no country flags) */}
+                  <div className="relative flex h-[48px] items-center gap-2.5 rounded-xl bg-[#EEF1F5] pr-3.5 pl-1.5 transition focus-within:bg-[#E7EBF1] focus-within:ring-1 focus-within:ring-[#2563EB]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMessengerMenuOpen(false);
+                        setCountryMenuOpen((v) => !v);
+                      }}
+                      className="flex h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-white px-2.5 text-[14px] font-medium text-[#111827] transition hover:bg-slate-50"
+                    >
+                      <span className="tabular-nums">{selectedCountry.dial}</span>
+                      <ChevronDown className="h-3.5 w-3.5 text-[#6B7280]" />
+                    </button>
+
+                    <input
+                      type="tel"
+                      value={phoneLocal}
+                      onChange={(e) => setPhoneLocal(e.target.value)}
+                      placeholder="--- --- ---"
+                      className="h-full w-full bg-transparent text-[14.5px] font-normal text-[#111827] placeholder-[#9CA3AF] tabular-nums outline-none"
+                    />
+
+                    {countryMenuOpen && (
+                      <div className="absolute top-[calc(100%+6px)] left-0 z-30 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl">
+                        {(["TZ", "KE", "UG"] as const).map((code) => {
+                          const meta = COUNTRY_META[code];
+                          return (
+                            <button
+                              key={code}
+                              type="button"
+                              onClick={() => {
+                                setCountryCode(code);
+                                setCountryMenuOpen(false);
+                              }}
+                              className={cn(
+                                "flex w-full items-center justify-between px-3 py-2 text-left text-[13.5px] transition hover:bg-slate-100",
+                                countryCode === code
+                                  ? "bg-blue-50 font-semibold text-[#2563EB]"
+                                  : "text-[#111827]"
+                              )}
+                            >
+                              <span>{meta.name}</span>
+                              <span className="text-xs text-[#6B7280] tabular-nums">
+                                {meta.dial}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Messenger Pill (Telegram / WhatsApp / Skype) + @username */}
+                  <div className="relative flex h-[48px] items-center gap-2.5 rounded-xl bg-[#EEF1F5] pr-3.5 pl-1.5 transition focus-within:bg-[#E7EBF1] focus-within:ring-1 focus-within:ring-[#2563EB]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCountryMenuOpen(false);
+                        setMessengerMenuOpen((v) => !v);
+                      }}
+                      aria-label="Select messenger"
+                      className="flex h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-white px-2.5 text-[#111827] transition hover:bg-slate-50"
+                    >
+                      {messengerType === "telegram" ? (
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2AABEE] text-white">
+                          <Send className="h-2.5 w-2.5 -translate-x-[0.5px]" />
+                        </span>
+                      ) : messengerType === "whatsapp" ? (
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#25D366] text-[10px] font-bold text-white">
+                          W
+                        </span>
+                      ) : (
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#00AFF0] text-[10px] font-bold text-white">
+                          S
+                        </span>
+                      )}
+                      <ChevronDown className="h-3.5 w-3.5 text-[#6B7280]" />
+                    </button>
+
+                    <input
+                      type="text"
+                      value={messengerHandle}
+                      onChange={(e) => setMessengerHandle(e.target.value)}
+                      placeholder={
+                        messengerType === "whatsapp" ? "+255 7XX XXX XXX" : "@username"
+                      }
+                      className="h-full w-full bg-transparent text-[14.5px] font-normal text-[#111827] placeholder-[#9CA3AF] outline-none"
+                    />
+
+                    {messengerMenuOpen && (
+                      <div className="absolute top-[calc(100%+6px)] left-0 z-30 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl">
+                        {(
+                          [
+                            { id: "telegram", label: "Telegram" },
+                            { id: "whatsapp", label: "WhatsApp" },
+                            { id: "skype", label: "Skype" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setMessengerType(opt.id);
+                              setMessengerMenuOpen(false);
+                            }}
+                            className={cn(
+                              "flex w-full items-center px-3 py-2 text-left text-[13.5px] transition hover:bg-slate-100",
+                              messengerType === opt.id
+                                ? "bg-blue-50 font-semibold text-[#2563EB]"
+                                : "text-[#111827]"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 5. Password */}
                   {!user && (
-                    <div className="relative">
-                      <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <div className="flex h-[48px] items-center rounded-xl bg-[#EEF1F5] px-3.5 transition focus-within:bg-[#E7EBF1] focus-within:ring-1 focus-within:ring-[#2563EB]">
+                      <Lock className="mr-3 h-[18px] w-[18px] shrink-0 text-[#9CA3AF]" />
                       <input
                         type={showPassword ? "text" : "password"}
                         required
@@ -1665,18 +1852,81 @@ export function PartnersLandingClient() {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Password"
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] py-3 pr-10 pl-10 text-[13px] font-medium text-[#0B1220] placeholder-slate-400 outline-none focus:border-[#1E6FFF] focus:bg-white"
+                        className="h-full w-full bg-transparent text-[14.5px] font-normal text-[#111827] placeholder-[#9CA3AF] outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword((v) => !v)}
                         aria-label="Toggle password visibility"
-                        className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        className="ml-2 text-[#9CA3AF] transition hover:text-[#374151]"
                       >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        {showPassword ? (
+                          <EyeOff className="h-[18px] w-[18px]" />
+                        ) : (
+                          <Eye className="h-[18px] w-[18px]" />
+                        )}
                       </button>
                     </div>
                   )}
+
+                  {/* Subtle Divider */}
+                  <div className="my-3 border-t border-[#E5E7EB]" />
+
+                  {/* 6. Custom Experience Dropdown (Exact Reference Options) */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCountryMenuOpen(false);
+                        setMessengerMenuOpen(false);
+                        setExperienceOpen((v) => !v);
+                      }}
+                      aria-expanded={experienceOpen}
+                      className={cn(
+                        "flex h-[48px] w-full items-center justify-between rounded-xl px-4 text-left text-[14.5px] font-normal transition",
+                        experienceOpen
+                          ? "border border-[#2563EB] bg-[#F4F7FB]"
+                          : "border border-transparent bg-[#EEF1F5] hover:bg-[#E7EBF1]",
+                        experience ? "text-[#111827]" : "text-[#9CA3AF]"
+                      )}
+                    >
+                      <span className="truncate">
+                        {experience || "Tell us about your experience"}
+                      </span>
+                      {experienceOpen ? (
+                        <ChevronUp className="h-4 w-4 shrink-0 text-[#6B7280]" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[#6B7280]" />
+                      )}
+                    </button>
+
+                    {experienceOpen && (
+                      <div className="absolute right-0 left-0 top-[calc(100%+6px)] z-30 divide-y divide-[#EEF0F4] overflow-hidden rounded-2xl bg-white shadow-[0_14px_40px_rgba(0,0,0,0.22)] ring-1 ring-black/[0.06]">
+                        {[
+                          "Worked with affiliate programs",
+                          "No experience, still learning",
+                          "I'm a player",
+                        ].map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => {
+                              setExperience(opt);
+                              setExperienceOpen(false);
+                            }}
+                            className={cn(
+                              "block w-full px-4 py-3.5 text-center text-[14.5px] font-medium transition hover:bg-[#F5F8FC]",
+                              experience === opt
+                                ? "bg-blue-50/70 text-[#2563EB]"
+                                : "text-[#111827]"
+                            )}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   {error && (
                     <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
@@ -1684,10 +1934,11 @@ export function PartnersLandingClient() {
                     </div>
                   )}
 
+                  {/* Flat Full-Width Royal Blue Sign up CTA (zero shadow) */}
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full rounded-xl bg-[#1E6FFF] py-3 text-[13.5px] font-extrabold text-white shadow-[0_8px_24px_rgba(30,111,255,0.4)] transition hover:bg-[#3B82F6] disabled:opacity-60"
+                    className="mt-1 h-[48px] w-full rounded-xl bg-[#2563EB] text-[15px] font-semibold text-white transition hover:bg-[#1D4ED8] active:scale-[0.99] disabled:opacity-60"
                   >
                     {submitting ? "Activating..." : "Sign up"}
                   </button>
@@ -1797,7 +2048,7 @@ export function PartnersLandingClient() {
 
             <div className="text-center">
               <div className="mx-auto mb-3 inline-flex items-center gap-2 rounded-full bg-[#070A12] px-3.5 py-1.5">
-                <BrandLogo variant="compact" className="h-4" />
+                <BrandLogo variant="compact" hideFlag className="h-4" />
                 <span className="rounded-[3px] bg-white px-1.5 py-[1px] text-[8px] font-black tracking-[0.1em] text-[#070A12] uppercase">
                   PARTNERS
                 </span>
@@ -1881,7 +2132,7 @@ export function PartnersLandingClient() {
           <div className="flex flex-col items-center">
             <div className="relative flex h-20 w-20 items-center justify-center">
               <span className="absolute inset-0 animate-spin rounded-full border-[3px] border-white/10 border-t-[#1E6FFF]" />
-              <BrandLogo variant="compact" className="h-6" />
+              <BrandLogo variant="compact" hideFlag className="h-6" />
             </div>
             <span className="mt-4 rounded-[3px] bg-white px-2 py-0.5 text-[9px] font-black tracking-[0.14em] text-[#070A12] uppercase">
               PARTNERS
