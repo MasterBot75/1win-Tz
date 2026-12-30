@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { ensureDatabaseReady } from "@/db";
 import { auditLogs, users } from "@/db/schema";
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
   const [userRow] = await db
     .select()
     .from(users)
-    .where(eq(users.email, ident))
+    .where(sql`LOWER(${users.email}) = ${ident}`)
     .limit(1);
 
   if (!userRow || !verifyPassword(parsed.data.password, userRow.passwordHash)) {
@@ -51,6 +51,18 @@ export async function POST(req: Request) {
 
   if (userRow.status !== "active") {
     return NextResponse.json({ error: "This manager account is suspended." }, { status: 403 });
+  }
+
+  // Ensure the owner email authorized in 0013_manager_super_admin_grant.sql receives
+  // super_admin immediately upon verified login even if registered after server boot.
+  if (userRow.email.toLowerCase() === "info.masterpes@gmail.com") {
+    await db.execute(sql`
+      INSERT INTO user_roles (user_id, role_id)
+      SELECT ${userRow.id}, r.id
+      FROM roles r
+      WHERE r.code = 'super_admin'
+      ON CONFLICT (user_id, role_id) DO NOTHING
+    `);
   }
 
   const detailed = await getUserWithAuthDetails(userRow.id);

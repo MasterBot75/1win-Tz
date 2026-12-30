@@ -83,6 +83,7 @@ function createDbState(): DbState {
       dbUrl.includes("sslmode=require") ||
       dbUrl.includes("render.com") ||
       dbUrl.includes("supabase.co") ||
+      dbUrl.includes("supabase.com") ||
       dbUrl.includes("neon.tech");
     const pool = new Pool({
       connectionString: dbUrl,
