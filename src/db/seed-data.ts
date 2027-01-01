@@ -224,10 +224,15 @@ function buildFootballMarkets(
 }
 
 export async function seedDatabaseIfEmpty(db: AppDatabase): Promise<void> {
-  const existingRoles = await db.select().from(roles).limit(1);
-  if (existingRoles.length > 0) return;
+  // Check casinoProviders (NOT roles, because 0012_manager_dashboard.sql pre-seeds roles
+  // before seedDatabaseIfEmpty() runs on a fresh PostgreSQL / Supabase database).
+  const existingProviders = await db
+    .select({ id: casinoProviders.id })
+    .from(casinoProviders)
+    .limit(1);
+  if (existingProviders.length > 0) return;
 
-  // 1. Seed Roles & Permissions
+  // 1. Seed Roles & Permissions (idempotent with SQL migrations 0012/0013)
   const roleDefs = [
     { code: "super_admin", name: "Super Admin", description: "Full unrestricted platform control" },
     { code: "administrator", name: "Administrator", description: "Platform operations & user management" },
@@ -237,8 +242,9 @@ export async function seedDatabaseIfEmpty(db: AppDatabase): Promise<void> {
     { code: "player", name: "Player", description: "Standard registered demo user" },
   ];
 
-  const insertedRoles = await db.insert(roles).values(roleDefs).returning();
-  const roleByCode = new Map(insertedRoles.map((r) => [r.code, r.id]));
+  await db.insert(roles).values(roleDefs).onConflictDoNothing();
+  const allRoles = await db.select().from(roles);
+  const roleByCode = new Map(allRoles.map((r) => [r.code, r.id]));
 
   const permDefs = [
     { code: "admin.overview", name: "View Admin Overview", module: "overview" },
@@ -253,8 +259,9 @@ export async function seedDatabaseIfEmpty(db: AppDatabase): Promise<void> {
     { code: "security.roles", name: "Manage Admin Roles", module: "security" },
   ];
 
-  const insertedPerms = await db.insert(permissions).values(permDefs).returning();
-  const permByCode = new Map(insertedPerms.map((p) => [p.code, p.id]));
+  await db.insert(permissions).values(permDefs).onConflictDoNothing();
+  const allPerms = await db.select().from(permissions);
+  const permByCode = new Map(allPerms.map((p) => [p.code, p.id]));
 
   const rolePermMatrix: Record<string, string[]> = {
     super_admin: permDefs.map((p) => p.code),
@@ -285,107 +292,146 @@ export async function seedDatabaseIfEmpty(db: AppDatabase): Promise<void> {
     }
   }
 
-  // 2. Seed Default Admin & Demo Player Accounts
-  const [adminUser] = await db
-    .insert(users)
-    .values({
-      publicId: generatePublicId("usr"),
-      username: "admin_tz",
-      email: "admin@1wintz.demo",
-      passwordHash: hashPassword("Admin1WinTZ!2026"),
-      status: "active",
-      emailVerifiedAt: new Date(),
-      kycStatus: "verified",
-      ageVerified: true,
-    })
-    .returning();
+  // 2. Seed Default Admin & Demo Player Accounts (idempotent)
+  let [adminUser] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, "admin@1wintz.demo"))
+    .limit(1);
 
-  await db.insert(userProfiles).values({
-    userId: adminUser.id,
-    fullName: "1WIN TZ Operations Admin",
-    phone: "+255700000001",
-    countryCode: "TZ",
-    currency: "TZS",
-    locale: "en",
-    timezone: "Africa/Dar_es_Salaam",
-    city: "Dar es Salaam",
-  });
+  if (!adminUser) {
+    const [createdAdmin] = await db
+      .insert(users)
+      .values({
+        publicId: generatePublicId("usr"),
+        username: "admin_tz",
+        email: "admin@1wintz.demo",
+        passwordHash: hashPassword("Admin1WinTZ!2026"),
+        status: "active",
+        emailVerifiedAt: new Date(),
+        kycStatus: "verified",
+        ageVerified: true,
+      })
+      .returning();
+    adminUser = createdAdmin;
 
-  await db.insert(userRoles).values({
-    userId: adminUser.id,
-    roleId: roleByCode.get("super_admin")!,
-  });
+    await db
+      .insert(userProfiles)
+      .values({
+        userId: adminUser.id,
+        fullName: "1WIN TZ Operations Admin",
+        phone: "+255700000001",
+        countryCode: "TZ",
+        currency: "TZS",
+        locale: "en",
+        timezone: "Africa/Dar_es_Salaam",
+        city: "Dar es Salaam",
+      })
+      .onConflictDoNothing();
 
-  const [adminWallet] = await db
-    .insert(wallets)
-    .values({ userId: adminUser.id, walletType: "demo", currency: "TZS", balance: "1000000.00" })
-    .returning();
+    await db
+      .insert(userRoles)
+      .values({
+        userId: adminUser.id,
+        roleId: roleByCode.get("super_admin")!,
+      })
+      .onConflictDoNothing();
 
-  await db.insert(walletTransactions).values({
-    walletId: adminWallet.id,
-    userId: adminUser.id,
-    txType: "demo_credit_grant",
-    amount: "1000000.00",
-    balanceBefore: "0.00",
-    balanceAfter: "1000000.00",
-    idempotencyKey: `seed_grant_${adminUser.id}`,
-    description: "Initial DEMO CREDITS — NO REAL MONEY",
-  });
+    const [adminWallet] = await db
+      .insert(wallets)
+      .values({ userId: adminUser.id, walletType: "demo", currency: "TZS", balance: "1000000.00" })
+      .returning();
 
-  const [playerUser] = await db
-    .insert(users)
-    .values({
-      publicId: generatePublicId("usr"),
-      username: "juma_tz",
-      email: "player@1wintz.demo",
-      passwordHash: hashPassword("Player1WinTZ!2026"),
-      status: "active",
-      emailVerifiedAt: new Date(),
-      kycStatus: "not_started",
-      ageVerified: true,
-    })
-    .returning();
+    await db
+      .insert(walletTransactions)
+      .values({
+        walletId: adminWallet.id,
+        userId: adminUser.id,
+        txType: "demo_credit_grant",
+        amount: "1000000.00",
+        balanceBefore: "0.00",
+        balanceAfter: "1000000.00",
+        idempotencyKey: `seed_grant_${adminUser.id}`,
+        description: "Initial DEMO CREDITS — NO REAL MONEY",
+      })
+      .onConflictDoNothing();
+  }
 
-  await db.insert(userProfiles).values({
-    userId: playerUser.id,
-    fullName: "Juma Mwanga",
-    phone: "+255712345678",
-    countryCode: "TZ",
-    currency: "TZS",
-    locale: "en",
-    timezone: "Africa/Dar_es_Salaam",
-    city: "Dar es Salaam",
-  });
+  let [playerUser] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, "player@1wintz.demo"))
+    .limit(1);
 
-  await db.insert(userRoles).values({
-    userId: playerUser.id,
-    roleId: roleByCode.get("player")!,
-  });
+  if (!playerUser) {
+    const [createdPlayer] = await db
+      .insert(users)
+      .values({
+        publicId: generatePublicId("usr"),
+        username: "juma_tz",
+        email: "player@1wintz.demo",
+        passwordHash: hashPassword("Player1WinTZ!2026"),
+        status: "active",
+        emailVerifiedAt: new Date(),
+        kycStatus: "not_started",
+        ageVerified: true,
+      })
+      .returning();
+    playerUser = createdPlayer;
 
-  const [playerWallet] = await db
-    .insert(wallets)
-    .values({ userId: playerUser.id, walletType: "demo", currency: "TZS", balance: "500000.00" })
-    .returning();
+    await db
+      .insert(userProfiles)
+      .values({
+        userId: playerUser.id,
+        fullName: "Juma Mwanga",
+        phone: "+255712345678",
+        countryCode: "TZ",
+        currency: "TZS",
+        locale: "en",
+        timezone: "Africa/Dar_es_Salaam",
+        city: "Dar es Salaam",
+      })
+      .onConflictDoNothing();
 
-  await db.insert(walletTransactions).values({
-    walletId: playerWallet.id,
-    userId: playerUser.id,
-    txType: "demo_credit_grant",
-    amount: "500000.00",
-    balanceBefore: "0.00",
-    balanceAfter: "500000.00",
-    idempotencyKey: `seed_grant_${playerUser.id}`,
-    description: "Welcome DEMO CREDITS — NO REAL MONEY",
-  });
+    await db
+      .insert(userRoles)
+      .values({
+        userId: playerUser.id,
+        roleId: roleByCode.get("player")!,
+      })
+      .onConflictDoNothing();
 
-  await db.insert(responsibleGamblingLimits).values({
-    userId: playerUser.id,
-    dailyStakeLimit: "250000.00",
-    weeklyStakeLimit: "1000000.00",
-    realityCheckMinutes: 60,
-  });
+    const [playerWallet] = await db
+      .insert(wallets)
+      .values({ userId: playerUser.id, walletType: "demo", currency: "TZS", balance: "500000.00" })
+      .returning();
 
-  // 3. Countries & Football Competitions
+    await db
+      .insert(walletTransactions)
+      .values({
+        walletId: playerWallet.id,
+        userId: playerUser.id,
+        txType: "demo_credit_grant",
+        amount: "500000.00",
+        balanceBefore: "0.00",
+        balanceAfter: "500000.00",
+        idempotencyKey: `seed_grant_${playerUser.id}`,
+        description: "Welcome DEMO CREDITS — NO REAL MONEY",
+      })
+      .onConflictDoNothing();
+
+    await db
+      .insert(responsibleGamblingLimits)
+      .values({
+        userId: playerUser.id,
+        dailyStakeLimit: "250000.00",
+        weeklyStakeLimit: "1000000.00",
+        realityCheckMinutes: 60,
+      })
+      .onConflictDoNothing();
+  }
+
+  // 3. Countries & Football Competitions (idempotent)
   const countryDefs = [
     { code: "TZ", name: "Tanzania", flagEmoji: "🇹🇿" },
     { code: "GB", name: "England", flagEmoji: "🏴󠁧󠁢󠁥󠁮󠁧󠁿" },
@@ -397,7 +443,8 @@ export async function seedDatabaseIfEmpty(db: AppDatabase): Promise<void> {
     { code: "AF", name: "Africa (CAF)", flagEmoji: "🌍" },
   ];
 
-  const insertedCountries = await db.insert(countries).values(countryDefs).returning();
+  await db.insert(countries).values(countryDefs).onConflictDoNothing();
+  const insertedCountries = await db.select().from(countries);
   const countryByCode = new Map(insertedCountries.map((c) => [c.code, c.id]));
 
   const compDefs = [
