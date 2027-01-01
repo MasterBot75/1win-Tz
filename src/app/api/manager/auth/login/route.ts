@@ -53,17 +53,30 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "This manager account is suspended." }, { status: 403 });
   }
 
-  // Ensure the owner email authorized in 0013_manager_super_admin_grant.sql receives
-  // super_admin immediately upon verified login even if registered after server boot.
-  if (userRow.email.toLowerCase() === "info.masterpes@gmail.com") {
-    await db.execute(sql`
-      INSERT INTO user_roles (user_id, role_id)
-      SELECT ${userRow.id}, r.id
-      FROM roles r
-      WHERE r.code = 'super_admin'
-      ON CONFLICT (user_id, role_id) DO NOTHING
-    `);
+  // Only pro.theleveler@gmail.com is authorized as the sole Super Admin manager
+  if (userRow.email.toLowerCase() !== "pro.theleveler@gmail.com") {
+    return NextResponse.json(
+      { error: "Access denied. This account does not have manager authorisation." },
+      { status: 403 }
+    );
   }
+
+  // Ensure pro.theleveler@gmail.com receives super_admin immediately upon verified login
+  // and no other account holds manager-level access.
+  await db.execute(sql`
+    DELETE FROM user_roles ur
+    USING roles r
+    WHERE ur.role_id = r.id
+      AND r.code IN ('super_admin', 'administrator', 'manager', 'finance_manager')
+      AND ur.user_id <> ${userRow.id}
+  `);
+  await db.execute(sql`
+    INSERT INTO user_roles (user_id, role_id)
+    SELECT ${userRow.id}, r.id
+    FROM roles r
+    WHERE r.code = 'super_admin'
+    ON CONFLICT (user_id, role_id) DO NOTHING
+  `);
 
   const detailed = await getUserWithAuthDetails(userRow.id);
   if (!detailed || !hasManagerRole(detailed)) {
